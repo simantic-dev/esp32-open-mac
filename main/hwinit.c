@@ -1,11 +1,11 @@
 #include "esp_log.h"
 #include "esp_phy_init.h"
 #include "hardware.h"
+#include "mac_regs.h"
 
 static const char* TAG = "hwinit";
 
-#define IC_MAC_INIT_REGISTER _MMIO_DWORD(0x3ff73cb8)
-#define WIFI_MAC_BITMASK_084 _MMIO_DWORD(0x3ff73084)
+#define IC_MAC_INIT_REGISTER MAC_CTRL_REG
 
 // Closed source symbols:
 void wifi_hw_start(int a);

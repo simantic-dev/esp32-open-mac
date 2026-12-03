@@ -1,6 +1,7 @@
 #pragma once
 #include <stdint.h>
-#include "xtensa/config/core.h"
+#include <stdbool.h>
+#include "sdkconfig.h"
 
 #define NUM_CORES 2
 
@@ -21,8 +22,11 @@ extern void chip_v7_set_chan_nomac(uint8_t channel, uint8_t _unknown);
 extern void disable_wifi_agc();
 extern void enable_wifi_agc();
 
+#if CONFIG_IDF_TARGET_ARCH_XTENSA
+#include "xtensa/config/core.h"
 typedef struct xt_handler_table_entry {
     void * handler;
     void * arg;
 } xt_handler_table_entry;
 extern xt_handler_table_entry _xt_interrupt_table[XCHAL_NUM_INTERRUPTS*NUM_CORES];
+#endif

@@ -13,8 +13,8 @@
 
 static const char* TAG = "main";
 
-#ifndef CONFIG_IDF_TARGET_ESP32
-#error "This uses low-level hardware peripherals and hardcoded addresses, it is only tested on the plain ESP32 for now"
+#if !(CONFIG_IDF_TARGET_ESP32 || CONFIG_IDF_TARGET_ESP32S3 || CONFIG_IDF_TARGET_ESP32C3)
+#error "No Wi-Fi MAC register table for this target, see main/mac_regs.h"
 #endif
 
 #if (!(ESP_IDF_VERSION_MAJOR == 5 && ESP_IDF_VERSION_MINOR == 0 && ESP_IDF_VERSION_PATCH == 1))
@@ -22,12 +22,14 @@ static const char* TAG = "main";
 #endif
 
 void app_main(void) {
+#if CONFIG_IDF_TARGET_ESP32
 	const char* actual_version_string = get_phy_version_str();
 	const char* expected_version_string = "4670,719f9f6,Feb 18 2021,17:07:07";
 	if (strcmp(expected_version_string, actual_version_string) != 0) {
 		ESP_LOGE(TAG, "get_phy_version_str() wrong: is '%s' but should be '%s'", actual_version_string, expected_version_string);
 		abort();
 	}
+#endif
 
 	esp_netif_init();
 	// Low priority numbers denote low priority tasks.

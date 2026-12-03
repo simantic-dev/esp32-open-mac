@@ -8,7 +8,10 @@
 // See https://esp32-open-mac.be/posts/0008-rx-filter/
 #define NUM_VIRTUAL_INTERFACES (2)
 
+// bindgen parses this header without sdkconfig.h; default to ESP32 there
+#if !defined(CONFIG_IDF_TARGET_ESP32S3) && !defined(CONFIG_IDF_TARGET_ESP32C3)
 #define CONFIG_IDF_TARGET_ESP32 1
+#endif
 
 /** @brief Received packet radio metadata header, this is the common header at the beginning of all promiscuous mode RX callback buffers */
 typedef struct {
