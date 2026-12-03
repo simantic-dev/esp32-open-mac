@@ -9,7 +9,10 @@ if (CONFIG_IDF_TARGET_ARCH_XTENSA)
     set(RUST_CARGO_TARGET "xtensa-${IDF_TARGET}-none-elf")
 elseif (CONFIG_IDF_TARGET_ARCH_RISCV)
     set(RUST_CARGO_TOOLCHAIN "+nightly")
-    set(RUST_CARGO_TARGET "riscv32imac-unknown-none-elf")
+    set(RUST_CARGO_TARGET "riscv32imc-unknown-none-elf")
+    # The IDF 5.0 GNU ld cannot parse the ISA attribute string current rustc writes (zmmul)
+    set(RUST_POST_BUILD COMMAND ${CMAKE_OBJCOPY} -R .riscv.attributes
+        "${CMAKE_CURRENT_BINARY_DIR}/target/riscv32imc-unknown-none-elf/release/librust_crate.a")
 else()
     message(FATAL_ERROR "Architecture currently not supported")
 endif()
@@ -32,7 +35,8 @@ ExternalProject_Add(
     BUILD_COMMAND ${CMAKE_COMMAND} -E env
         CARGO_BUILD_TARGET=${RUST_CARGO_TARGET}
         CARGO_BUILD_TARGET_DIR=${RUST_TARGET_DIR}
-        cargo ${RUST_CARGO_TOOLCHAIN} build --release ${CARGO_BUILD_FLAGS}
+        cargo ${RUST_CARGO_TOOLCHAIN} build --release ${CARGO_BUILD_FLAGS} --features ${IDF_TARGET}
+    ${RUST_POST_BUILD}
     BUILD_ALWAYS TRUE
     INSTALL_COMMAND ""
     TMP_DIR "${RUST_BUILD_DIR}/tmp"

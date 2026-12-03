@@ -66,8 +66,8 @@
 #define WIFI_DMA_INT_STATUS MAC_REG(0xc3c)
 #define WIFI_DMA_INT_CLR MAC_REG(0xc40)
 
-// hal_enable_mac / hal_disable_mac touch +0xc00; ESP32 +0xcb8 equivalent not identified
-#define MAC_CTRL_REG MAC_REG(0xc00)
+// No MAC_CTRL_REG: the ESP32 +0xcb8 MAC reset equivalent is not identified
+// (+0xc00 bit4 only resets the RX list); the blob ic_mac_init/ic_mac_deinit are used instead.
 
 // hal_mac_get_txq_state / hal_mac_clr_txq_state; completion bits are 23:16
 #define WIFI_TXQ_GET_STATE_COMPLETE MAC_REG(0xca8)
