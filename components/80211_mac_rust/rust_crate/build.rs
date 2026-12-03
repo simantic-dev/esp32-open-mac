@@ -31,6 +31,12 @@ fn run_bindgen(target: &str, out_dir: &Path) {
             builder = builder.clang_arg("--target=xtensa-esp32-none-elf");
             builder = builder.use_core();
         }
+        "riscv32imc-unknown-none-elf" => {
+            // ESP32-C3: the RX metadata header layout differs from the ESP32 one
+            builder = builder.clang_arg("--target=riscv32");
+            builder = builder.clang_arg("-DCONFIG_IDF_TARGET_ESP32C3=1");
+            builder = builder.use_core();
+        }
         "x86_64-unknown-linux-gnu" => {
             // TODO check if this is what we actually want
             builder = builder.use_core();

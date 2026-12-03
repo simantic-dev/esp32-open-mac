@@ -184,6 +184,7 @@ bool transmit_80211_frame(rs_smart_frame_t* frame) {
 	return true;
 }
 
+#if CONFIG_IDF_TARGET_ESP32
 static void deinit_mac() {
 	MAC_CTRL_REG = MAC_CTRL_REG | 0x17ff;
 	while ((MAC_CTRL_REG & 0x2000) != 0) {
@@ -208,6 +209,23 @@ static void change_channel_to(uint8_t channel) {
 	init_mac();
 	enable_wifi_agc();
 }
+#else
+void ic_mac_init();
+void ic_mac_deinit();
+void phy_change_channel(int channel, int a, int b, int second);
+
+static void change_channel_to(uint8_t channel) {
+	ESP_LOGE(TAG, "changing channel to %d", channel);
+	if (channel <= 0 || channel >= 13) {
+		ESP_LOGE(TAG, "channel %d not valid", channel);
+		abort();
+	}
+	// same sequence as libnet80211 chm_phy_change_channel
+	ic_mac_deinit();
+	phy_change_channel(channel, 1, 0, 0);
+	ic_mac_init();
+}
+#endif
 
 // TODO if we try to TX packets before taking over, we don't get the interrupt and
 //      forever consider that slot as occupied; so we need to:
