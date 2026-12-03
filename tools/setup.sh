@@ -13,7 +13,7 @@ if [ ! -d "$IDF_PATH_DIR" ]; then
 fi
 "$IDF_PATH_DIR/install.sh" esp32,esp32s3,esp32c3
 # IDF 5.0's requirement check breaks with newer setuptools / ruamel.yaml (seen on Python 3.12+)
-( . "$IDF_PATH_DIR/export.sh" >/dev/null && python -m pip install -q 'setuptools<70' 'ruamel.yaml<0.18' )
+( set +u; . "$IDF_PATH_DIR/export.sh" >/dev/null && python -m pip install -q 'setuptools<70' 'ruamel.yaml<0.18' )
 
 # 2. Rust: nightly for the C3 (RISC-V), Espressif's "esp" toolchain for ESP32/S3 (Xtensa)
 command -v rustup >/dev/null || { echo "install rustup first: https://rustup.rs" >&2; exit 1; }
