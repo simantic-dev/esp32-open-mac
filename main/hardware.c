@@ -4,15 +4,17 @@
 #include "esp_event.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "esp_intr_alloc.h"
 
 #include "soc/soc.h"
 #include "soc/periph_defs.h"
-#include "esp32/rom/ets_sys.h"
+#include "rom/ets_sys.h"
 
 #include "string.h"
 
 #include "proprietary.h" // contains all symbols from the binary blobs we still need
 #include "hardware.h"
+#include "mac_regs.h"
 #include "hwinit.h"
 
 #include "80211_mac_interface.h"
@@ -31,58 +33,6 @@ inline void write_register(uint32_t address, uint32_t value) {
 inline uint32_t read_register(uint32_t address) {
 	return *((volatile uint32_t*) address);
 }
-
-// there are 5 TX slots
-// format: _BASE addresses are the base addresses
-//         _OS amounts is the amount of 4-byte words in the offset between slots
-// So for example, if the MAC_TX_PLCP0 for slot 0 is at 0x3ff73d20
-// then the MAC_TX_PLCP0 for slot 1 will be at 0x3ff73d20 - 2 * 4 = 0x3ff73d18
-
-#define MAC_TX_PLCP0_BASE _MMIO_ADDR(0x3ff73d20)
-#define MAC_TX_PLCP0_OS (-2)
-
-#define WIFI_TX_CONFIG_BASE _MMIO_ADDR(0x3ff73d1c)
-#define WIFI_TX_CONFIG_OS (-2)
-
-
-#define MAC_TX_PLCP1_BASE _MMIO_ADDR(0x3ff74258)
-#define MAC_TX_PLCP1_OS (-0xf)
-
-#define MAC_TX_PLCP2_BASE _MMIO_ADDR(0x3ff7425c)
-#define MAC_TX_PLCP2_OS (-0xf)
-
-#define MAC_TX_DURATION_BASE _MMIO_ADDR(0x3ff74268)
-#define MAC_TX_DURATION_OS (-0xf)
-
-#define MAC_TX_HT_SIG_BASE _MMIO_ADDR(0x3ff74260)
-#define MAC_TX_HT_SIG_OS (-0xf)
-
-#define MAC_TX_HT_UNKNOWN_BASE _MMIO_ADDR(0x3ff74264)
-#define MAC_TX_HT_UNKNOWN_OS (-0xf)
-
-#define WIFI_DMA_INT_STATUS _MMIO_DWORD(0x3ff73c48)
-#define WIFI_DMA_INT_CLR _MMIO_DWORD(0x3ff73c4c)
-
-#define WIFI_MAC_BITMASK_084 _MMIO_DWORD(0x3ff73084)
-#define WIFI_NEXT_RX_DSCR _MMIO_DWORD(0x3ff7308c)
-#define WIFI_LAST_RX_DSCR _MMIO_DWORD(0x3ff73090)
-#define WIFI_BASE_RX_DSCR _MMIO_DWORD(0x3ff73088)
-
-#define WIFI_TXQ_GET_STATE_COMPLETE _MMIO_DWORD(0x3ff73cc8)
-#define WIFI_TXQ_CLR_STATE_COMPLETE _MMIO_DWORD(0x3ff73cc4)
-
-// Collision or timeout
-#define WIFI_TXQ_GET_STATE_ERROR _MMIO_DWORD(0x3ff73ccc0)
-#define WIFI_TXQ_CLR_STATE_ERROR _MMIO_DWORD(0x3ff73ccbc)
-
-
-#define WIFI_MAC_ADDR_SLOT_0 0x3ff73040
-#define WIFI_MAC_ADDR_ACK_ENABLE_SLOT_0 0x3ff73064
-
-#define WIFI_BSSID_FILTER_ADDR_SLOT_0 _MMIO_ADDR(0x3ff73000)
-
-
-#define MAC_CTRL_REG _MMIO_DWORD(0x3ff73cb8)
 
 typedef enum {
 	RX_ENTRY,
@@ -202,6 +152,7 @@ bool transmit_80211_frame(rs_smart_frame_t* frame) {
 	uint32_t is_short_gi = (rate >= 0x18);
 	uint32_t crypto_key_slot = 0;
 
+#if CONFIG_IDF_TARGET_ESP32
 	MAC_TX_PLCP1_BASE[MAC_TX_PLCP1_OS*slot] = 0x10000000 | (frame->payload_length & 0xfff) | ((rate & 0x1f) << 12) | ((is_ht & 0b1) << 25) | ((crypto_key_slot & 0b11111) << 17);
 	MAC_TX_PLCP2_BASE[MAC_TX_PLCP2_OS*slot] = 0x00000020;
 	MAC_TX_DURATION_BASE[MAC_TX_DURATION_OS*slot] = 0;
@@ -223,6 +174,7 @@ bool transmit_80211_frame(rs_smart_frame_t* frame) {
 		MAC_TX_HT_SIG_BASE[MAC_TX_HT_SIG_OS*slot] = ht_sig;
 		MAC_TX_HT_UNKNOWN_BASE[MAC_TX_HT_UNKNOWN_OS*slot] = (frame->payload_length & 0xffff) | 0x50000;
 	}
+#endif
 
 	WIFI_TX_CONFIG_BASE[WIFI_TX_CONFIG_OS*slot] |= 0x02000000;
 	WIFI_TX_CONFIG_BASE[WIFI_TX_CONFIG_OS*slot] |= 0x00003000;
@@ -312,12 +264,17 @@ void IRAM_ATTR wifi_interrupt_handler(void* args) {
 }
 
 void setup_interrupt() {
+#if CONFIG_IDF_TARGET_ESP32
 	// See the documentation of intr_matrix_set in esp-idf/components/esp_rom/include/esp32s3/rom/ets_sys.h
 	intr_matrix_set(0, ETS_WIFI_MAC_INTR_SOURCE, ETS_WMAC_INUM);
 
 	// Replace the existing wDev_ProcessFiq interrupt
 	xt_set_interrupt_handler(ETS_WMAC_INUM, wifi_interrupt_handler, NULL);
 	xt_ints_on(1 << ETS_WMAC_INUM);
+#else
+	// No blob ISR is installed on these targets, so allocate the line normally
+	ESP_ERROR_CHECK(esp_intr_alloc(ETS_WIFI_MAC_INTR_SOURCE, ESP_INTR_FLAG_IRAM, wifi_interrupt_handler, NULL, NULL));
+#endif
 }
 
 void print_rx_chain(dma_list_item* item) {
@@ -370,7 +327,7 @@ void rs_recycle_dma_item(dma_list_item* item) {
 	if (rx_chain_begin) {
 		rx_chain_last->next = item;
 		update_rx_chain();
-		if (WIFI_NEXT_RX_DSCR == 0x3ff00000) {
+		if (WIFI_NEXT_RX_DSCR == WIFI_RX_DSCR_END) {
 			dma_list_item* last_dscr = (dma_list_item*) WIFI_LAST_RX_DSCR;
 			if (item == last_dscr) {
 				rx_chain_last = item;
@@ -466,9 +423,9 @@ void set_bssid_filter(uint8_t slot, const uint8_t* addr) {
 void set_some_kind_of_rx_policy(uint8_t slot, bool enable) {
 	assert(slot <= 1);
 	if (enable) {
-		*(volatile uint32_t*)(0x3ff730d8 + 4*slot) |= 0x110;
+		*(volatile uint32_t*)(WIFI_RX_POLICY_SLOT_0 + 4*slot) |= 0x110;
 	} else {
-		*(volatile uint32_t*)(0x3ff730d8 + 4*slot) &= ~0x110;
+		*(volatile uint32_t*)(WIFI_RX_POLICY_SLOT_0 + 4*slot) &= ~0x110;
 	}
 }
 
