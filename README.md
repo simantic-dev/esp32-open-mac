@@ -28,9 +28,10 @@ Currently, we can send and receive frames, without any proprietary code *running
 
 TODO elaborate on this
 
-- install ESP-IDF v5.0.1 (ideally via vscode)
-- install ESP32 Rust toolchain (https://docs.esp-rs.org/book/installation/index.html)
-- compile and flash to an ESP32
+- run `tools/setup.sh` once: installs ESP-IDF v5.0.1 (compilers for esp32, esp32s3, esp32c3),
+  nightly Rust for the C3 and Espressif's Xtensa Rust toolchain (`espup`) for the ESP32/S3
+- `. tools/env.sh esp32c3` (or `esp32`, `esp32s3`), then `idf.py -DCOMPONENTS=main build`
+- flash to the board, or run the ELF in a simulator
 
 ## Frequently asked questions
 
