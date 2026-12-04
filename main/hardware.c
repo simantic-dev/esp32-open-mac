@@ -174,6 +174,19 @@ bool transmit_80211_frame(rs_smart_frame_t* frame) {
 		MAC_TX_HT_SIG_BASE[MAC_TX_HT_SIG_OS*slot] = ht_sig;
 		MAC_TX_HT_UNKNOWN_BASE[MAC_TX_HT_UNKNOWN_OS*slot] = (frame->payload_length & 0xffff) | 0x50000;
 	}
+#else
+	if (is_ht) {
+		ESP_LOGE(TAG, "HT rate %lx not supported on this chip yet", rate);
+		rate = 0;
+	}
+	// mac_tx_set_plcp1: length, rate; no constant bit 28 here, unlike the ESP32
+	MAC_TX_PLCP1_BASE[MAC_TX_PLCP1_OS*slot] = (frame->payload_length & 0xfff) | ((rate & 0x1f) << 12);
+	// mac_tx_set_plcp1 puts a rate class in bits 13:6 of this word: the rate itself for 11b, 11 for 11g
+	uint32_t rate_class = rate > 7 ? 11 : rate;
+	MAC_TX_PLCP2_BASE[MAC_TX_PLCP2_OS*slot] = (MAC_TX_PLCP2_BASE[MAC_TX_PLCP2_OS*slot] & ~0x3fd0) | (rate_class << 6);
+	// mac_tx_set_duration: the frame's duration field, in both halves
+	uint32_t duration = frame->payload[2] | (frame->payload[3] << 8);
+	MAC_TX_DURATION_BASE[MAC_TX_DURATION_OS*slot] = duration | (duration << 16);
 #endif
 
 	WIFI_TX_CONFIG_BASE[WIFI_TX_CONFIG_OS*slot] |= 0x02000000;
