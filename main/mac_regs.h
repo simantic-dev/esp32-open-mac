@@ -69,14 +69,24 @@
 // No MAC_CTRL_REG: the ESP32 +0xcb8 MAC reset equivalent is not identified
 // (+0xc00 bit4 only resets the RX list); the blob ic_mac_init/ic_mac_deinit are used instead.
 
-// hal_mac_get_txq_state / hal_mac_clr_txq_state; completion bits are 23:16
-#define WIFI_TXQ_GET_STATE_COMPLETE MAC_REG(0xca8)
-#define WIFI_TXQ_CLR_STATE_COMPLETE MAC_REG(0xca4)
+// lmacProcessTxComplete reads hal_mac_get_txq_state(2) = +0xcb0 bits 3:0 and clears with
+// hal_mac_clr_txq_state(2) = OR into +0xcac. (+0xca8 is collisions (bits 10:0) and timeouts (23:16).)
+#define WIFI_TXQ_GET_STATE_COMPLETE (MAC_REG(0xcb0) & 0xf)
+#define WIFI_TXQ_CLR_STATE_COMPLETE MAC_REG(0xcac)
 
-// Two words per TX slot, ascending by 8 bytes; trigger is bit21 of the 2nd word.
-// PLCP1/PLCP2/duration/HT-SIG page not identified yet.
-#define MAC_TX_PLCP0_BASE _MMIO_ADDR(WIFI_MAC_BASE + 0xcd0)
-#define MAC_TX_PLCP0_OS 2
-#define WIFI_TX_CONFIG_BASE _MMIO_ADDR(WIFI_MAC_BASE + 0xccc)
-#define WIFI_TX_CONFIG_OS 2
+// Per-queue registers, from libpp hal_mac_txq_enable / mac_tx_set_plcp0..2 / mac_tx_set_duration
+// (identical in the S3 and C3 libpp of IDF v5.0.1). Queue n has PLCP0 at +0xd08 - 8n with the
+// config word just below it, like the ESP32 (+0xd20); the per-queue PLCP page moved from
+// +0x1258 (stride 60 bytes) to +0x12f8 (stride 76 bytes).
+#define MAC_TX_PLCP0_BASE _MMIO_ADDR(WIFI_MAC_BASE + 0xd08)
+#define MAC_TX_PLCP0_OS (-2)
+#define WIFI_TX_CONFIG_BASE _MMIO_ADDR(WIFI_MAC_BASE + 0xd04)
+#define WIFI_TX_CONFIG_OS (-2)
+#define MAC_TX_PLCP1_BASE _MMIO_ADDR(WIFI_MAC_BASE + 0x12f8)
+#define MAC_TX_PLCP1_OS (-19)
+#define MAC_TX_PLCP2_BASE _MMIO_ADDR(WIFI_MAC_BASE + 0x1314)
+#define MAC_TX_PLCP2_OS (-19)
+#define MAC_TX_DURATION_BASE _MMIO_ADDR(WIFI_MAC_BASE + 0x1318)
+#define MAC_TX_DURATION_OS (-19)
+// HT-SIG words of the per-queue page not identified yet: HT rates are refused on S3/C3
 #endif
