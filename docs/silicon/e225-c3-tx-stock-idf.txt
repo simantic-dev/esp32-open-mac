@@ -1,0 +1,77 @@
+E225: ESP32-C3 rev v0.4 does not radiate with STOCK ESP-IDF v5.4.4 firmware either (esp-open-radio#146)
+date: 2026-12-06
+issue: simantic-dev/esp-open-radio#146
+boards: ESP32-C3 rev v0.4 MAC 14:63:93:c8:90:00 /dev/cu.usbmodem1101 (DUT); ESP32-C6 ac:eb:e6:0c:8e:41 /dev/cu.usbmodem5B8F0881531 (listener / AP); ESP32-S3 held in reset for the clean window (RTS asserted)
+listener: stock ESP-IDF v5.4.4 examples/wifi/getting_started/softAP on the C6, OPEN, SSID meshtest + local addition: promiscuous callback logging "SNIFF from-dut" for every non-beacon frame whose addr2 starts e8:3d:c1:e2:b0 (S3) or 14:63:93:c8:90 (C3), and a counter "dut-beacons-so-far" of beacons from those addresses
+DUT firmware: UNMODIFIED stock ESP-IDF v5.4.4 examples/wifi/getting_started/station (SSID meshtest, open) and softAP (SSID c3test, open), built with idf.py set-target esp32c3; no open-mac code involved
+flash: python -m esptool --chip esp32c3 -p /dev/cu.usbmodem1101 -b 460800 --before default_reset --after hard_reset write_flash --flash_mode dio --flash_size 2MB --flash_freq 80m 0x0 bootloader.bin 0x8000 partition-table.bin 0x10000 <app>.bin
+capture: 115200 8N1 via pyserial, RTS pulse reset, DTR/RTS deasserted otherwise
+RESULT: with unmodified stock IDF the C3 hears the AP and scans/starts auth correctly (RX works), but the C6 hears NOTHING from it: no probe request, no auth, and as a stock softAP (20 dBm set explicitly) not a single beacon (counter stays flat for 40 s with the S3 held in reset). The S3 running open-mac on the same bench is heard at ~10 beacons/s. So the "TX completes but nothing goes on air" symptom of #146 is not specific to open-mac: this C3 unit/board does not radiate under the vendor stack either. Failure is below the MAC (PHY/RF front end, antenna/matching/board) or in something stock and open-mac share. No open-mac change can fix it; open-mac register diffs against stock are moot until a stock C3 transmits. No code change in this PR.
+
+################################################################################
+# 1. stock station on C3 (C6 AP on channel 6 at the time): scans, finds meshtest, auth times out
+################################################################################
+I (511) wifi:mode : sta (14:63:93:c8:90:00)
+I (1121) wifi:new:<6,1>, old:<1,0>, ap:<255,255>, sta:<6,1>, prof:1, snd_ch_cfg:0x0
+I (1121) wifi:state: init -> auth (0xb0)
+I (2121) wifi:state: auth -> init (0x200)
+I (2131) wifi:new:<6,0>, old:<6,1>, ap:<255,255>, sta:<6,1>, prof:1, snd_ch_cfg:0x0
+I (2131) wifi station: retry to connect to the AP
+I (2131) wifi station: connect to the AP fail
+I (4541) wifi station: retry to connect to the AP
+I (4541) wifi station: connect to the AP fail
+I (6951) wifi station: retry to connect to the AP
+I (6951) wifi station: connect to the AP fail
+I (6961) wifi:new:<6,1>, old:<6,0>, ap:<255,255>, sta:<6,1>, prof:1, snd_ch_cfg:0x0
+I (6961) wifi:state: init -> auth (0xb0)
+I (7971) wifi:state: auth -> init (0x200)
+
+C6 side during that window (wall clock 08:54-08:56, C6 on channel 6): frames from C3 and joins
+0
+(0 = none; dut-beacons-so-far=0 in that window, i.e. the S3 was not running either):
+[08:54:30] I (280623) SNIFF: dut-beacons-so-far=0
+[08:54:35] I (285623) SNIFF: dut-beacons-so-far=0
+
+################################################################################
+# 2. stock softAP on C3, 20 dBm (esp_wifi_set_max_tx_power(80)), channel 1; S3 held in reset
+################################################################################
+I (248) app_init: Project name:     wifi_softAP
+I (351) wifi softAP: ESP_WIFI_MODE_AP
+I (501) wifi:mode : softAP (14:63:93:c8:90:01)
+I (511) wifi softAP: wifi_init_softap finished. SSID:c3test password: channel:1
+I (521) TXPWR: max_tx_power=80 (0.25 dBm units)
+
+C6 listener, wall clock 09:10:49-09:11:29, C6 on channel 1 (C3 AP SSID c3test beacons every 100 ms would be ~50 per 5 s line):
+[09:10:53] I (535623) SNIFF: dut-beacons-so-far=5000
+[09:10:59] I (540623) SNIFF: dut-beacons-so-far=5000
+[09:11:04] I (545623) SNIFF: dut-beacons-so-far=5000
+[09:11:08] I (550623) SNIFF: dut-beacons-so-far=5000
+[09:11:13] I (555623) SNIFF: dut-beacons-so-far=5000
+[09:11:19] I (560623) SNIFF: dut-beacons-so-far=5000
+[09:11:23] I (565623) SNIFF: dut-beacons-so-far=5000
+[09:11:29] I (570623) SNIFF: dut-beacons-so-far=5000
+
+################################################################################
+# 3. same listener, open-mac S3 running (control that the listener works): ~10 beacons/s counted
+################################################################################
+[09:10:08] I (490623) SNIFF: dut-beacons-so-far=4601
+[09:10:14] I (495623) SNIFF: dut-beacons-so-far=4651
+[09:10:19] I (500623) SNIFF: dut-beacons-so-far=4701
+[09:10:24] I (505623) SNIFF: dut-beacons-so-far=4749
+[09:10:29] I (510623) SNIFF: dut-beacons-so-far=4799
+[09:10:34] I (515623) SNIFF: dut-beacons-so-far=4848
+
+################################################################################
+# 4. S3 (open-mac RX, stuck on channel 1) also never hears the stock C3 AP c3test on channel 1 (run f, 30 s)
+################################################################################
+S3 serial lines containing c3test: 0   S3 beacons seen: 1171
+(run f was taken with the C3 stock softAP on channel 1 flashed just before; SSID list heard, count:)
+ 853 ssid: 
+ 305 ssid: HarrisonHouse
+   1 ssid: HarrisonHousW (21899) hardware.c: HW RX
+
+################################################################################
+# 5. other findings made on the way (details in e223): "set_chan error! 31" on every open-mac channel change on S3 and C3
+# (ROM message from phy_change_channel; stock IDF on the C3 printed none and switched 1 -> 6 fine in section 1: "new:<6,1>, old:<1,0>").
+# That is an open-mac PHY init gap (likely the same family as any missing PHY/RF setup) and may matter once a C3 that radiates is available.
+################################################################################
