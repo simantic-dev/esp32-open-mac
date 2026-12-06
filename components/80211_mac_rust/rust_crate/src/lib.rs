@@ -700,7 +700,7 @@ fn send_authenticate(state: &mut GlobalState) {
             _phantom: PhantomData,
         },
     };
-    transmit_hardware_frame(auth, 0x18).unwrap();
+    transmit_hardware_frame(auth, 0).unwrap(); // 1 Mbps like the other mgmt frames; 0x18 is HT MCS0 SGI, which S3/C3 cannot send yet
     // update last sent timer
     if let StaMachineState::Authenticate(s) = &mut state.sta_state {
         s.last_sent = Some(get_time_us());
