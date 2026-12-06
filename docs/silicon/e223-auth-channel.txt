@@ -1,0 +1,94 @@
+E223: switch to the AP's channel (from its beacon) before authenticating
+date: 2026-12-06
+issue: simantic-dev/esp-open-radio#149
+boards: ESP32-S3 + ESP32-C3 running open-mac at the same time, C6 as AP
+  ESP32-S3 rev v0.2 /dev/cu.usbserial-0001 (STA eFuse MAC e8:3d:c1:e2:b0:40); ESP32-C3 rev v0.4 /dev/cu.usbmodem1101 (STA eFuse MAC 14:63:93:c8:90:00)
+  peer: ESP32-C6 (ac:eb:e6:0c:8e:41 AP), stock ESP-IDF v5.4.4 softAP, OPEN, SSID meshtest, channel 1, plus a promiscuous callback that logs "SNIFF from-dut" for every non-beacon frame whose addr2 is 5 bytes e8:3d:c1:e2:b0 (S3) or 14:63:93:c8:90 (C3) and counts DUT beacons (local addition, NOT part of the stock example; the only on-air evidence, no external sniffer)
+commit: 5352a1d7582320ca02f07bdcdbd007d52168f397 (+ the working-tree change of this commit)
+toolchain: ESP-IDF v5.0.1, tools/env.sh (PR #3), -DCOMPONENTS=main
+build: . tools/env.sh esp32s3|esp32c3 && idf.py -DCOMPONENTS=main build   (C3: BINDGEN_EXTRA_CLANG_ARGS=-isystem <riscv32-esp-elf 11.2.0 include>; S3: IDF's xtensa-esp32s3-elf 11.2.0 gcc first in PATH, BINDGEN_EXTRA_CLANG_ARGS_xtensa_esp32s3_none_elf=-isystem <its newlib include>)
+flash: python -m esptool --chip <esp32s3|esp32c3> -p <port> -b 460800 --before default_reset --after <no_reset|hard_reset> write_flash --flash_mode dio --flash_size 2MB --flash_freq 80m 0x0 build/bootloader/bootloader.bin 0x8000 build/partition_table/partition-table.bin 0x10000 build/esp32-open-mac.bin
+capture: 115200 8N1, RTS pulse reset of both DUTs at the same time (DTR/RTS deasserted otherwise); C6 logged continuously on its own port, wall clock prefixes are the host's
+RESULT: the S3 and the C3 both hear the AP while hopping on 'channel 2' (AP is on channel 1), log 'switching to AP channel 1' (channel taken from the beacon's DS Parameter Set, rx_ctrl.channel() reads 0 on these chips) and request channel 1 before sending auth. S3: C6 'join, AID=1' + DHCP lease in runs g and h, SNIFF frames rx ch=1. C3: same switch, but C6 SNIFF frames from C3 = 0 (esp-open-radio#146, not part of this change). LIMITATION found while testing (run d, appended, C6 AP temporarily on channel 6, S3 only): every hop logs 'set_chan error! 31' (ROM message from phy_change_channel) on both chips and the S3 never hears meshtest on any hop channel, so a real channel change on S3/C3 does not take effect on this firmware (not caused by this PR; the blob call sequence is identical to libnet80211 chm_phy_change_channel apart from pm_wake_up). Runs g/h verify the logic and the issue's scenario (AP heard on a hop channel that differs from the AP's); an AP on a channel other than 1 cannot be verified until the PHY channel change itself works. Run d was taken with the C6 on channel 6, header 'channel 1' below applies to g/h.
+## run g: C6 AP log (stock IDF 5.4.4 softAP + promiscuous SNIFF, wall clock from 09:02:42), join/DHCP/DUT frames
+[09:02:44] I (46593) SNIFF: from-dut S3 fc=b000 len=34 rssi=-13 ch=1 rate=0 a1=ac:eb:e6:0c:8e:41 a2=e8:3d:c1:e2:b0:40
+[09:02:45] I (46813) SNIFF: from-dut S3 fc=0000 len=46 rssi=-16 ch=1 rate=12 a1=ac:eb:e6:0c:8e:41 a2=e8:3d:c1:e2:b0:40
+[09:02:45] I (46843) wifi:station: e8:3d:c1:e2:b0:40 join, AID=1, b, 20
+[09:02:45] I (46843) wifi softAP: station e8:3d:c1:e2:b0:40 join, AID=1
+[09:02:45] I (47183) SNIFF: from-dut S3 fc=0801 len=372 rssi=-16 ch=1 rate=12 a1=ac:eb:e6:0c:8e:41 a2=e8:3d:c1:e2:b0:40
+[09:02:46] I (47673) SNIFF: from-dut S3 fc=0801 len=372 rssi=-16 ch=1 rate=12 a1=ac:eb:e6:0c:8e:41 a2=e8:3d:c1:e2:b0:40
+[09:02:46] I (47673) esp_netif_lwip: DHCP server assigned IP to a client, IP is: 192.168.4.2
+[09:02:46] I (48043) SNIFF: from-dut S3 fc=0801 len=64 rssi=-16 ch=1 rate=12 a1=ac:eb:e6:0c:8e:41 a2=e8:3d:c1:e2:b0:40
+[09:02:46] I (48123) SNIFF: from-dut S3 fc=0801 len=64 rssi=-16 ch=1 rate=12 a1=ac:eb:e6:0c:8e:41 a2=e8:3d:c1:e2:b0:40
+[09:02:46] I (48493) SNIFF: from-dut S3 fc=0801 len=64 rssi=-16 ch=1 rate=12 a1=ac:eb:e6:0c:8e:41 a2=e8:3d:c1:e2:b0:40
+[09:02:47] I (48723) SNIFF: from-dut S3 fc=0801 len=64 rssi=-16 ch=1 rate=12 a1=ac:eb:e6:0c:8e:41 a2=e8:3d:c1:e2:b0:40
+[09:02:48] I (49693) SNIFF: from-dut S3 fc=0801 len=64 rssi=-16 ch=1 rate=12 a1=ac:eb:e6:0c:8e:41 a2=e8:3d:c1:e2:b0:40
+C6 SNIFF lines from S3: 13   from C3: 0
+[09:03:38] I (100623) SNIFF: dut-beacons-so-far=954
+## run g: S3 serial (/dev/cu.usbserial-0001), lines matching: main: STA MAC|switching to AP|changing channel to|set_chan error|transitioning to auth|ssid: meshtest
+I (339) main: STA MAC e8:3d:c1:e2:b0:40 AP MAC e8:3d:c1:e2:b0:41
+E (1909) hardware.c: changing channel to 2
+set_chan error! 31
+set_chan error! 31
+set_chan error! 31
+ssid: meshtest
+## run g: C3 serial (/dev/cu.usbmodem1101), lines matching: main: STA MAC|switching to AP|changing channel to|set_chan error|transitioning to auth|ssid: meshtest
+I (298) main: STA MAC 14:63:93:c8:90:00 AP MAC 14:63:93:c8:90:01
+E (1918) hardware.c: changing channel to 2
+set_chan error! 31
+set_chan error! 31
+set_chan error! 31
+ssid: meshtest
+## run h: C6 AP log (stock IDF 5.4.4 softAP + promiscuous SNIFF, wall clock from 09:03:47), join/DHCP/DUT frames
+[09:03:49] I (111323) SNIFF: from-dut S3 fc=b000 len=34 rssi=-13 ch=1 rate=0 a1=ac:eb:e6:0c:8e:41 a2=e8:3d:c1:e2:b0:40
+[09:03:49] I (111463) SNIFF: from-dut S3 fc=0000 len=46 rssi=-16 ch=1 rate=12 a1=ac:eb:e6:0c:8e:41 a2=e8:3d:c1:e2:b0:40
+[09:03:49] I (111493) wifi:station: e8:3d:c1:e2:b0:40 join, AID=1, b, 20
+[09:03:49] I (111493) wifi softAP: station e8:3d:c1:e2:b0:40 join, AID=1
+[09:03:50] I (111853) SNIFF: from-dut S3 fc=0801 len=372 rssi=-16 ch=1 rate=12 a1=ac:eb:e6:0c:8e:41 a2=e8:3d:c1:e2:b0:40
+[09:03:50] I (112333) SNIFF: from-dut S3 fc=0801 len=372 rssi=-16 ch=1 rate=12 a1=ac:eb:e6:0c:8e:41 a2=e8:3d:c1:e2:b0:40
+[09:03:50] I (112333) esp_netif_lwip: DHCP server assigned IP to a client, IP is: 192.168.4.2
+[09:03:51] I (112623) SNIFF: from-dut S3 fc=0801 len=64 rssi=-16 ch=1 rate=12 a1=ac:eb:e6:0c:8e:41 a2=e8:3d:c1:e2:b0:40
+[09:03:51] I (112713) SNIFF: from-dut S3 fc=0801 len=64 rssi=-16 ch=1 rate=12 a1=ac:eb:e6:0c:8e:41 a2=e8:3d:c1:e2:b0:40
+[09:03:51] I (113193) SNIFF: from-dut S3 fc=0801 len=64 rssi=-16 ch=1 rate=12 a1=ac:eb:e6:0c:8e:41 a2=e8:3d:c1:e2:b0:40
+[09:03:52] I (113423) SNIFF: from-dut S3 fc=0801 len=64 rssi=-16 ch=1 rate=12 a1=ac:eb:e6:0c:8e:41 a2=e8:3d:c1:e2:b0:40
+[09:03:52] I (114433) SNIFF: from-dut S3 fc=0801 len=64 rssi=-16 ch=1 rate=12 a1=ac:eb:e6:0c:8e:41 a2=e8:3d:c1:e2:b0:40
+C6 SNIFF lines from S3: 18   from C3: 0
+[09:04:43] I (165623) SNIFF: dut-beacons-so-far=1571
+## run h: S3 serial (/dev/cu.usbserial-0001), lines matching: main: STA MAC|switching to AP|changing channel to|set_chan error|transitioning to auth|ssid: meshtest
+I (339) main: STA MAC e8:3d:c1:e2:b0:40 AP MAC e8:3d:c1:e2:b0:41
+E (1939) hardware.c: changing channel to 2
+set_chan error! 31
+set_chan error! 31
+set_chan error! 31
+ssid: meshtest
+## run h: C3 serial (/dev/cu.usbmodem1101), lines matching: main: STA MAC|switching to AP|changing channel to|set_chan error|transitioning to auth|ssid: meshtest
+I (298) main: STA MAC 14:63:93:c8:90:00 AP MAC 14:63:93:c8:90:01
+E (1878) hardware.c: changing channel to 2
+set_chan error! 31
+set_chan error! 31
+set_chan error! 31
+ssid: meshtest
+## run d: C6 AP log (stock IDF 5.4.4 softAP + promiscuous SNIFF, wall clock from 08:50:15), join/DHCP/DUT frames
+C6 SNIFF lines from S3: 0   from C3: 0
+[08:51:25] I (95623) SNIFF: dut-beacons-so-far=0
+## run d: S3 serial (/dev/cu.usbserial-0001), lines matching: main: STA MAC|switching to AP|changing channel to [0-9]*$|transitioning to auth|ssid: meshtest
+I (339) main: STA MAC e8:3d:c1:e2:b0:40 AP MAC e8:3d:c1:e2:b0:41
+E (1939) hardware.c: changing channel to 2
+E (26409) hardware.c: changing channel to 3
+E (28039) hardware.c: changing channel to 4
+E (29839) hardware.c: changing channel to 5
+E (31429) hardware.c: changing channel to 6
+E (33039) hardware.c: changing channel to 7
+E (34589) hardware.c: changing channel to 8
+E (36319) hardware.c: changing channel to 9
+E (37949) hardware.c: changing channel to 10
+E (39599) hardware.c: changing channel to 11
+E (41149) hardware.c: changing channel to 12
+E (42889) hardware.c: changing channel to 1
+E (52109) hardware.c: changing channel to 2
+## run d: C3 serial (/dev/cu.usbmodem1101), lines matching: main: STA MAC|switching to AP|changing channel to [0-9]*$|transitioning to auth|ssid: meshtest
+## run d: S3 verbatim set_chan lines, count over run: 57 (C3 run e, 40 s, no C6 hit either: 63)
+E (1939) hardware.c: changing channel to 2
+set_chan error! 31
+set_chan error! 31
+set_chan error! 31
