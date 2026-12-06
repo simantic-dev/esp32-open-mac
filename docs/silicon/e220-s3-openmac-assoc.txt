@@ -1,0 +1,969 @@
+E220: open-mac PR #5 association and TX-trigger variants on real ESP32-S3
+date: 2026-12-05
+DUT: ESP32-S3 rev v0.2, MAC e8:3d:c1:e2:b0:40, /dev/cu.usbserial-0001
+peer: ESP32-C6 MAC ac:eb:e6:0c:8e:40 (/dev/cu.usbmodem5B8F0881531), stock ESP-IDF v5.4.4 examples/wifi/getting_started/softAP, OPEN, SSID meshtest, channel 1
+  (sdkconfig.defaults: CONFIG_ESP_WIFI_SSID="meshtest", PASSWORD="", CHANNEL=1). One local addition, NOT part of the stock example:
+  a promiscuous-mode callback that logs "SNIFF" for every received frame whose addr2 is 00:20:91:* (open-mac AP iface) or 00:23:45:* (open-mac STA iface).
+  It is the only on-air evidence besides the join/DHCP lines (no external sniffer).
+firmware: simantic-dev/esp32-open-mac PR #5 head 7f1d4c7ab123056001431de12196caf3b146e2d0 (branch openmac/c3-tx) + TXDBG instrumentation (main/hardware.c, branch silicon/tx-trigger)
+toolchain: ESP-IDF v5.0.1, tools/env.sh from origin/tools/setup (PR #3); BINDGEN_EXTRA_CLANG_ARGS set by hand for the riscv C3 build
+build:  idf.py -DCOMPONENTS=main -DCMAKE_C_FLAGS="-DTXDBG_VARIANT=<n>" build
+flash:  python -m esptool --chip esp32s3 -p /dev/cu.usbserial-0001 -b 460800 --before default_reset --after hard_reset write_flash --flash_mode dio --flash_size 2MB --flash_freq 80m 0x0 bootloader/bootloader.bin 0x8000 partition_table/partition-table.bin 0x10000 esp32-open-mac.bin
+capture: RTS pulse reset (DTR/RTS deasserted otherwise), 115200 8N1, 30 s per run, C6 logged continuously on its own port; the other DUT held in reset (RTS asserted) during these runs
+note: both boards run the open MAC with the same fixed STA MAC 00:23:45:67:89:ab and AP MAC 00:20:91:00:00:00 (hard-coded in the open MAC, not the eFuse MACs)
+note: the instrumentation was reshaped into #ifdef guards after these runs (no behaviour change); logs came from the equivalent unguarded build
+RESULT: associates with the blob trigger (variants 0, 3, 4): C6 logs join, AID=1 and a DHCP lease in every run; variants 1 and 2 (bit 21 only) transmit nothing.
+TXDBG_VARIANT meaning (all variants change only how the PLCP0 word of the TX queue is written; word = +0xd08 - 8*slot):
+  0  blob/PR #5: write (desc_addr & 0xfffff) | 0x00600000, later |= 0xc0000000
+  1  bit 21 only: initial 0x00600000, NO 0xc0000000 afterwards
+  2  initial 0x00400000 (no bit 21), then trigger by |= 1<<21 only
+  3  initial 0x00400000 (no bit 21), then |= 0xc0000000
+  4  as 0, plus once before the first TX: *(0x60033cd0) = 1<<21 on an idle word with no descriptor (the literal E204 poke; +0xcd0 is blob queue 7)
+  5  as 4 but the poke goes to +0xd08 (blob queue 0, the word the open MAC uses for slot 0), once before the first TX
+TXDBG line fields: plcp0 = the queue word, ca4/ca8/cac/cb0 = MAC +0xca4/+0xca8/+0xcac/+0xcb0, c38 raw interrupt, c3c masked interrupt.
+tags: before-initial, after-initial, trigger+0 (right after the trigger write), trigger+1ms (busy-wait 1 ms), txdone-pre-clear/post-clear (TX-done handler), irq (cause word as read by the ISR)
+
+################################################################################
+# RUN blob_run1  (firmware TXDBG_VARIANT: 0)
+################################################################################
+## counts over the whole 30 s capture
+irq cause 0x00000080 (TX done)   : 166
+irq cause 0x00080000             : 0
+'tx complete' lines              : 166
+open-mac RX 'auth frame' (reply) : 1
+open-mac RX 'assoc response'     : 1
+C6 'join, AID' lines             : 2
+C6 DHCP lease lines              : 2
+C6 SNIFF lines (frames from DUT) : 159
+
+## distinct TXDBG register states (tag ca4 ca8 cac cb0 cause; c38/plcp0 omitted), count
+   166  after-initial ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000
+   166  before-initial ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000
+   166  irq cause=00000080
+   166  trigger+0 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000
+   164  trigger+1ms ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000
+     2  trigger+1ms ca4=00000000 ca8=00000000 cac=00000000 cb0=00000001
+     1  txdone-post-clear ca4=00000000
+   165  txdone-post-clear ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000
+   166  txdone-pre-clear ca4=00000000 ca8=00000000 cac=00000000 cb0=00000001
+
+## DUT serial, first 70 TXDBG lines then the association lines (verbatim, ANSI colour stripped)
+[0;33mW (439) TXDBG: v0 before-initial slot=0 plcp0=00000000 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000001c c3c=00000000
+[0;33mW (459) TXDBG: v0 after-initial slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000001c c3c=00000000
+[0;33mW (469) TXDBG: v0 trigger+0 slot=0 plcp0=c0696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041c c3c=00000000
+[0;33mW (469) TXDBG: v0 irq cause=00000080
+[0;33mW (479) TXDBG: v0 txdone-pre-clear slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000001 c38=0000041f c3c=00000000
+[0;33mW (509) TXDBG: v0 txdone-post-clear slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (519) TXDBG: v0 trigger+1ms slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (589) TXDBG: v0 before-initial slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (599) TXDBG: v0 after-initial slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (619) TXDBG: v0 trigger+0 slot=0 plcp0=c0696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (619) TXDBG: v0 irq cause=00000080
+[0;33mW (629) TXDBG: v0 txdone-pre-clear slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000001 c38=0000041f c3c=00000000
+[0;33mW (649) TXDBG: v0 txdone-post-clear slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (669) TXDBG: v0 trigger+1ms slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (739) TXDBG: v0 before-initial slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (749) TXDBG: v0 after-initial slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (759) TXDBG: v0 trigger+0 slot=0 plcp0=c0696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (759) TXDBG: v0 irq cause=00000080
+[0;33mW (779) TXDBG: v0 txdone-pre-clear slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000001 c38=0000041f c3c=00000000
+[0;33mW (799) TXDBG: v0 txdone-post-clear slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (819) TXDBG: v0 trigger+1ms slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (909) TXDBG: v0 before-initial slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (919) TXDBG: v0 after-initial slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (929) TXDBG: v0 trigger+0 slot=0 plcp0=c0696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (929) TXDBG: v0 irq cause=00000080
+[0;33mW (949) TXDBG: v0 txdone-pre-clear slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000001 c38=0000041f c3c=00000000
+[0;33mW (969) TXDBG: v0 txdone-post-clear slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (979) TXDBG: v0 trigger+1ms slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (1129) TXDBG: v0 before-initial slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (1149) TXDBG: v0 after-initial slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (1159) TXDBG: v0 trigger+0 slot=0 plcp0=c0696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (1159) TXDBG: v0 irq cause=00000080
+[0;33mW (1169) TXDBG: v0 txdone-pre-clear slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000001 c38=0000041f c3c=00000000
+[0;33mW (1199) TXDBG: v0 txdone-post-clear slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (1209) TXDBG: v0 trigger+1ms slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (1359) TXDBG: v0 before-initial slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (1379) TXDBG: v0 after-initial slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (1389) TXDBG: v0 trigger+0 slot=0 plcp0=c0696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (1389) TXDBG: v0 irq cause=00000080
+[0;33mW (1399) TXDBG: v0 txdone-pre-clear slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000001 c38=0000041f c3c=00000000
+[0;33mW (1429) TXDBG: v0 txdone-post-clear slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (1439) TXDBG: v0 trigger+1ms slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1589) TXDBG: v0 before-initial slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1609) TXDBG: v0 after-initial slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1619) TXDBG: v0 trigger+0 slot=0 plcp0=c0696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1619) TXDBG: v0 irq cause=00000080
+[0;33mW (1629) TXDBG: v0 txdone-pre-clear slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000001 c38=0400041f c3c=00000000
+[0;33mW (1659) TXDBG: v0 txdone-post-clear slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1669) TXDBG: v0 trigger+1ms slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1819) TXDBG: v0 before-initial slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1839) TXDBG: v0 after-initial slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1849) TXDBG: v0 trigger+0 slot=0 plcp0=c0696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1849) TXDBG: v0 irq cause=00000080
+[0;33mW (1859) TXDBG: v0 txdone-pre-clear slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000001 c38=0400041f c3c=00000000
+[0;33mW (1889) TXDBG: v0 txdone-post-clear slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1899) TXDBG: v0 trigger+1ms slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (2069) TXDBG: v0 before-initial slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (2089) TXDBG: v0 after-initial slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (2109) TXDBG: v0 trigger+0 slot=0 plcp0=c0696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (2109) TXDBG: v0 irq cause=00000080
+[0;33mW (2119) TXDBG: v0 txdone-pre-clear slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000001 c38=0400041f c3c=00000000
+[0;33mW (2149) TXDBG: v0 txdone-post-clear slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (2169) TXDBG: v0 trigger+1ms slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (2349) TXDBG: v0 before-initial slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (2359) TXDBG: v0 after-initial slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (2379) TXDBG: v0 trigger+0 slot=0 plcp0=c0696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (2389) TXDBG: v0 irq cause=00000080
+[0;33mW (2399) TXDBG: v0 txdone-pre-clear slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000001 c38=0400041f c3c=00000000
+[0;33mW (2419) TXDBG: v0 txdone-post-clear slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (2449) TXDBG: v0 trigger+1ms slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+-- association / TX lines --
+ssid matches, changing to authenticating
+transitioning to authenticating
+[0;31mE (2379) hardware.c: HT rate 18 not supported on this chip yet
+auth frame
+sending assoc request
+assoc response
+
+## C6 softAP serial during this run (verbatim)
+I (37333) wifi:new:<1,0>, old:<1,1>, ap:<1,1>, sta:<255,255>, prof:1, snd_ch_cfg:0x0
+I (37333) wifi:(trc)phytype:CCK, snr:65, maxRate:0, highestRateIdx:0
+I (37343) wifi:ifidx:1, rssi:-15, nf:-80, phytype(0x0, CCK), phymode(0x1, 11b), max_rate:0, he:0, vht:0, ht:0
+I (37353) wifi:station: 00:23:45:67:89:ab join, AID=1, b, 20
+I (37353) wifi softAP: station 00:23:45:67:89:ab join, AID=1
+I (38473) esp_netif_lwip: DHCP server assigned IP to a client, IP is: 192.168.4.2
+I (38923) esp_netif_lwip: DHCP server assigned IP to a client, IP is: 192.168.4.2
+-- C6 SNIFF (promiscuous, frames whose addr2 is 00:20:91:* or 00:23:45:*): first 25 --
+I (36733) SNIFF: from-dut fc=8000 len=70 rssi=-13 ch=1 rate=0
+I (37003) SNIFF: from-dut fc=b000 len=34 rssi=-13 ch=1 rate=0
+I (37163) SNIFF: from-dut fc=8000 len=70 rssi=-13 ch=1 rate=0
+I (37333) SNIFF: from-dut fc=0000 len=46 rssi=-15 ch=1 rate=12
+I (37493) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (37893) SNIFF: from-dut fc=0801 len=372 rssi=-15 ch=1 rate=12
+I (38123) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (38473) SNIFF: from-dut fc=0801 len=372 rssi=-15 ch=1 rate=12
+I (38923) SNIFF: from-dut fc=0801 len=372 rssi=-15 ch=1 rate=12
+I (39093) SNIFF: from-dut fc=0801 len=64 rssi=-15 ch=1 rate=12
+I (39273) SNIFF: from-dut fc=0801 len=64 rssi=-15 ch=1 rate=12
+I (39443) SNIFF: from-dut fc=0801 len=64 rssi=-15 ch=1 rate=12
+I (39653) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (39813) SNIFF: from-dut fc=0801 len=64 rssi=-15 ch=1 rate=12
+I (39993) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (40153) SNIFF: from-dut fc=0801 len=64 rssi=-15 ch=1 rate=12
+I (40323) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (40493) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (40663) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (40823) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (41013) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (41153) SNIFF: from-dut fc=0801 len=64 rssi=-15 ch=1 rate=12
+I (41333) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (41513) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (41683) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+
+################################################################################
+# RUN blob_run2  (firmware TXDBG_VARIANT: 0)
+################################################################################
+## counts over the whole 30 s capture
+irq cause 0x00000080 (TX done)   : 166
+irq cause 0x00080000             : 0
+'tx complete' lines              : 166
+open-mac RX 'auth frame' (reply) : 1
+open-mac RX 'assoc response'     : 1
+C6 'join, AID' lines             : 2
+C6 DHCP lease lines              : 2
+C6 SNIFF lines (frames from DUT) : 159
+
+## distinct TXDBG register states (tag ca4 ca8 cac cb0 cause; c38/plcp0 omitted), count
+   166  after-initial ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000
+   166  before-initial ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000
+   166  irq cause=00000080
+     1  tr
+   165  trigger+0 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000
+     1  trigger+1ms ca4=00000000 ca8=00000000 cac=00000000
+   163  trigger+1ms ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000
+     2  trigger+1ms ca4=00000000 ca8=00000000 cac=00000000 cb0=00000001
+   166  txdone-post-clear ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000
+   166  txdone-pre-clear ca4=00000000 ca8=00000000 cac=00000000 cb0=00000001
+
+## DUT serial, first 70 TXDBG lines then the association lines (verbatim, ANSI colour stripped)
+[0;33mW (439) TXDBG: v0 before-initial slot=0 plcp0=00000000 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000001c c3c=00000000
+[0;33mW (459) TXDBG: v0 after-initial slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000001c c3c=00000000
+[0;33mW (469) TXDBG: v0 trigger+0 slot=0 plcp0=c0696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000001c c3c=00000000
+[0;33mW (469) TXDBG: v0 irq cause=00000080
+[0;33mW (489) TXDBG: v0 txdone-pre-clear slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000001 c38=0000001f c3c=00000000
+[0;33mW (509) TXDBG: v0 txdone-post-clear slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000001f c3c=00000000
+[0;33mW (519) TXDBG: v0 trigger+1ms slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000001f c3c=00000000
+[0;33mW (589) TXDBG: v0 before-initial slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (599) TXDBG: v0 after-initial slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (619) TXDBG: v0 trigger+0 slot=0 plcp0=c0696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (619) TXDBG: v0 irq cause=00000080
+[0;33mW (629) TXDBG: v0 txdone-pre-clear slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000001 c38=0000041f c3c=00000000
+[0;33mW (649) TXDBG: v0 txdone-post-clear slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (669) TXDBG: v0 trigger+1ms slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (739) TXDBG: v0 before-initial slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (749) TXDBG: v0 after-initial slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (759) TXDBG: v0 trigger+0 slot=0 plcp0=c0696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (759) TXDBG: v0 irq cause=00000080
+[0;33mW (779) TXDBG: v0 txdone-pre-clear slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000001 c38=0000041f c3c=00000000
+[0;33mW (799) TXDBG: v0 txdone-post-clear slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (809) TXDBG: v0 trigger+1ms slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (969) TXDBG: v0 before-initial slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (979) TXDBG: v0 after-initial slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (999) TXDBG: v0 trigger+0 slot=0 plcp0=c0696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (999) TXDBG: v0 irq cause=00000080
+[0;33mW (1009) TXDBG: v0 txdone-pre-clear slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000001 c38=0000041f c3c=00000000
+[0;33mW (1039) TXDBG: v0 txdone-post-clear slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (1049) TXDBG: v0 trigger+1ms slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (1199) TXDBG: v0 before-initial slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (1219) TXDBG: v0 after-initial slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (1229) TXDBG: v0 trigger+0 slot=0 plcp0=c0696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (1229) TXDBG: v0 irq cause=00000080
+[0;33mW (1239) TXDBG: v0 txdone-pre-clear slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000001 c38=0000041f c3c=00000000
+[0;33mW (1269) TXDBG: v0 txdone-post-clear slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (1279) TXDBG: v0 trigger+1ms slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (1429) TXDBG: v0 before-initial slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1449) TXDBG: v0 after-initial slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1459) TXDBG: v0 trigger+0 slot=0 plcp0=c0696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1459) TXDBG: v0 irq cause=00000080
+[0;33mW (1469) TXDBG: v0 txdone-pre-clear slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000001 c38=0400041f c3c=00000000
+[0;33mW (1499) TXDBG: v0 txdone-post-clear slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1519) TXDBG: v0 trigger+1ms slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1599) TXDBG: v0 before-initial slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1619) TXDBG: v0 after-initial slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1629) TXDBG: v0 trigger+0 slot=0 plcp0=c0696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1629) TXDBG: v0 irq cause=00000080
+[0;33mW (1639) TXDBG: v0 txdone-pre-clear slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000001 c38=0400041f c3c=00000000
+[0;33mW (1669) TXDBG: v0 txdone-post-clear slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1679) TXDBG: v0 trigger+1ms slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1829) TXDBG: v0 before-initial slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1849) TXDBG: v0 after-initial slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1859) TXDBG: v0 trigger+0 slot=0 plcp0=c0696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1859) TXDBG: v0 irq cause=00000080
+[0;33mW (1869) TXDBG: v0 txdone-pre-clear slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000001 c38=0400041f c3c=00000000
+[0;33mW (1899) TXDBG: v0 txdone-post-clear slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1909) TXDBG: v0 trigger+1ms slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (2089) TXDBG: v0 before-initial slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (2099) TXDBG: v0 after-initial slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (2109) TXDBG: v0 trigger+0 slot=0 plcp0=c0696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (2109) TXDBG: v0 irq cause=00000080
+[0;33mW (2129) TXDBG: v0 txdone-pre-clear slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000001 c38=0400041f c3c=00000000
+[0;33mW (2149) TXDBG: v0 txdone-post-clear slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (2189) TXDBG: v0 trigger+1ms slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (2349) TXDBG: v0 before-initial slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (2359) TXDBG: v0 after-initial slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (2379) TXDBG: v0 trigger+0 slot=0 plcp0=c0696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (2379) TXDBG: v0 irq cause=00000080
+[0;33mW (2399) TXDBG: v0 txdone-pre-clear slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000001 c38=0400041f c3c=00000000
+[0;33mW (2419) TXDBG: v0 txdone-post-clear slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (2449) TXDBG: v0 trigger+1ms slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+-- association / TX lines --
+ssid matches, changing to authenticating
+transitioning to authenticating
+[0;31mE (2379) hardware.c: HT rate 18 not supported on this chip yet
+auth frame
+sending assoc request
+assoc response
+
+## C6 softAP serial during this run (verbatim)
+I (96723) wifi softAP: station 00:23:45:67:89:ab leave, AID=1, reason=2
+I (97053) wifi:new:<1,0>, old:<1,0>, ap:<1,1>, sta:<255,255>, prof:1, snd_ch_cfg:0x0
+I (97053) wifi:(trc)phytype:CCK, snr:65, maxRate:0, highestRateIdx:0
+I (97063) wifi:ifidx:1, rssi:-15, nf:-80, phytype(0x0, CCK), phymode(0x1, 11b), max_rate:0, he:0, vht:0, ht:0
+I (97073) wifi:station: 00:23:45:67:89:ab join, AID=1, b, 20
+I (97083) wifi softAP: station 00:23:45:67:89:ab join, AID=1
+I (98193) esp_netif_lwip: DHCP server assigned IP to a client, IP is: 192.168.4.2
+I (98643) esp_netif_lwip: DHCP server assigned IP to a client, IP is: 192.168.4.2
+-- C6 SNIFF (promiscuous, frames whose addr2 is 00:20:91:* or 00:23:45:*): first 25 --
+I (96453) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (96723) SNIFF: from-dut fc=b000 len=34 rssi=-12 ch=1 rate=0
+I (96883) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (97053) SNIFF: from-dut fc=0000 len=46 rssi=-15 ch=1 rate=12
+I (97223) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (97613) SNIFF: from-dut fc=0801 len=372 rssi=-15 ch=1 rate=12
+I (97843) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (98193) SNIFF: from-dut fc=0801 len=372 rssi=-15 ch=1 rate=12
+I (98643) SNIFF: from-dut fc=0801 len=372 rssi=-15 ch=1 rate=12
+I (98803) SNIFF: from-dut fc=0801 len=64 rssi=-15 ch=1 rate=12
+I (98983) SNIFF: from-dut fc=0801 len=64 rssi=-15 ch=1 rate=12
+I (99153) SNIFF: from-dut fc=0801 len=64 rssi=-15 ch=1 rate=12
+I (99353) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (99523) SNIFF: from-dut fc=0801 len=64 rssi=-15 ch=1 rate=12
+I (99713) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (99863) SNIFF: from-dut fc=0801 len=64 rssi=-15 ch=1 rate=12
+I (100043) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (100203) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (100383) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (100563) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (100753) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (100903) SNIFF: from-dut fc=0801 len=64 rssi=-15 ch=1 rate=12
+I (101083) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (101243) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (101423) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+
+################################################################################
+# RUN blob_run3  (firmware TXDBG_VARIANT: 0)
+################################################################################
+## counts over the whole 30 s capture
+irq cause 0x00000080 (TX done)   : 165
+irq cause 0x00080000             : 0
+'tx complete' lines              : 165
+open-mac RX 'auth frame' (reply) : 1
+open-mac RX 'assoc response'     : 1
+C6 'join, AID' lines             : 2
+C6 DHCP lease lines              : 2
+C6 SNIFF lines (frames from DUT) : 158
+
+## distinct TXDBG register states (tag ca4 ca8 cac cb0 cause; c38/plcp0 omitted), count
+   166  after-initial ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000
+     1  before-initial ca4=00000000 ca8=00000000
+   165  before-initial ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000
+     1  irq cause=0
+   165  irq cause=00000080
+   166  trigger+0 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000
+   163  trigger+1ms ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000
+     2  trigger+1ms ca4=00000000 ca8=00000000 cac=00000000 cb0=00000001
+   165  txdone-post-clear ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000
+   165  txdone-pre-clear ca4=00000000 ca8=00000000 cac=00000000 cb0=00000001
+
+## DUT serial, first 70 TXDBG lines then the association lines (verbatim, ANSI colour stripped)
+[0;33mW (439) TXDBG: v0 before-initial slot=0 plcp0=00000000 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000001c c3c=00000000
+[0;33mW (449) TXDBG: v0 after-initial slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000001c c3c=00000000
+[0;33mW (469) TXDBG: v0 trigger+0 slot=0 plcp0=c0696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000001c c3c=00000000
+[0;33mW (469) TXDBG: v0 irq cause=00000080
+[0;33mW (479) TXDBG: v0 txdone-pre-clear slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000001 c38=0000001f c3c=00000000
+[0;33mW (509) TXDBG: v0 txdone-post-clear slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000001f c3c=00000000
+[0;33mW (519) TXDBG: v0 trigger+1ms slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000001f c3c=00000000
+[0;33mW (589) TXDBG: v0 before-initial slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000001f c3c=00000000
+[0;33mW (599) TXDBG: v0 after-initial slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000001f c3c=00000000
+[0;33mW (609) TXDBG: v0 trigger+0 slot=0 plcp0=c0696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000001f c3c=00000000
+[0;33mW (609) TXDBG: v0 irq cause=00000080
+[0;33mW (629) TXDBG: v0 txdone-pre-clear slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000001 c38=0000001f c3c=00000000
+[0;33mW (649) TXDBG: v0 txdone-post-clear slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000001f c3c=00000000
+[0;33mW (669) TXDBG: v0 trigger+1ms slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000001f c3c=00000000
+[0;33mW (739) TXDBG: v0 before-initial slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000001f c3c=00000000
+[0;33mW (749) TXDBG: v0 after-initial slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000001f c3c=00000000
+[0;33mW (759) TXDBG: v0 trigger+0 slot=0 plcp0=c0696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000001f c3c=00000000
+[0;33mW (759) TXDBG: v0 irq cause=00000080
+[0;33mW (779) TXDBG: v0 txdone-pre-clear slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000001 c38=0000001f c3c=00000000
+[0;33mW (799) TXDBG: v0 txdone-post-clear slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000001f c3c=00000000
+[0;33mW (809) TXDBG: v0 trigger+1ms slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000001f c3c=00000000
+[0;33mW (959) TXDBG: v0 before-initial slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (969) TXDBG: v0 after-initial slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (989) TXDBG: v0 trigger+0 slot=0 plcp0=c0696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (989) TXDBG: v0 irq cause=00000080
+[0;33mW (999) TXDBG: v0 txdone-pre-clear slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000001 c38=0000041f c3c=00000000
+[0;33mW (1029) TXDBG: v0 txdone-post-clear slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (1039) TXDBG: v0 trigger+1ms slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (1189) TXDBG: v0 before-initial slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (1209) TXDBG: v0 after-initial slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (1219) TXDBG: v0 trigger+0 slot=0 plcp0=c0696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (1219) TXDBG: v0 irq cause=00000080
+[0;33mW (1229) TXDBG: v0 txdone-pre-clear slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000001 c38=0000041f c3c=00000000
+[0;33mW (1259) TXDBG: v0 txdone-post-clear slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (1269) TXDBG: v0 trigger+1ms slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (1419) TXDBG: v0 before-initial slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (1439) TXDBG: v0 after-initial slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1449) TXDBG: v0 trigger+0 slot=0 plcp0=c0696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1449) TXDBG: v0 irq cause=00000080
+[0;33mW (1459) TXDBG: v0 txdone-pre-clear slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000001 c38=0400041f c3c=00000000
+[0;33mW (1489) TXDBG: v0 txdone-post-clear slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1499) TXDBG: v0 trigger+1ms slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1649) TXDBG: v0 before-initial slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1669) TXDBG: v0 after-initial slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1679) TXDBG: v0 trigger+0 slot=0 plcp0=c0696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1679) TXDBG: v0 irq cause=00000080
+[0;33mW (1689) TXDBG: v0 txdone-pre-clear slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000001 c38=0400041f c3c=00000000
+[0;33mW (1719) TXDBG: v0 txdone-post-clear slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1729) TXDBG: v0 trigger+1ms slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1879) TXDBG: v0 before-initial slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1899) TXDBG: v0 after-initial slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1909) TXDBG: v0 trigger+0 slot=0 plcp0=c0696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1909) TXDBG: v0 irq cause=00000080
+[0;33mW (1919) TXDBG: v0 txdone-pre-clear slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000001 c38=0400041f c3c=00000000
+[0;33mW (1949) TXDBG: v0 txdone-post-clear slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1959) TXDBG: v0 trigger+1ms slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (2079) TXDBG: v0 before-initial slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (2099) TXDBG: v0 after-initial slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (2109) TXDBG: v0 trigger+0 slot=0 plcp0=c0696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (2109) TXDBG: v0 irq cause=00000080
+[0;33mW (2129) TXDBG: v0 txdone-pre-clear slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000001 c38=0400041f c3c=00000000
+[0;33mW (2149) TXDBG: v0 txdone-post-clear slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (2189) TXDBG: v0 trigger+1ms slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400061f c3c=00000000
+[0;33mW (2419) TXDBG: v0 before-initial slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400061f c3c=00000000
+[0;33mW (2429) TXDBG: v0 after-initial slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400061f c3c=00000000
+[0;33mW (2449) TXDBG: v0 trigger+0 slot=0 plcp0=c0696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400061f c3c=00000000
+[0;33mW (2449) TXDBG: v0 irq cause=00000080
+[0;33mW (2459) TXDBG: v0 txdone-pre-clear slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000001 c38=0400061f c3c=00000000
+[0;33mW (2489) TXDBG: v0 txdone-post-clear slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400061f c3c=00000000
+[0;33mW (2509) TXDBG: v0 trigger+1ms slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400061f c3c=00000000
+-- association / TX lines --
+ssid matches, changing to authenticating
+transitioning to authenticating
+[0;31mE (2439) hardware.c: HT rate 18 not supported on this chip yet
+auth frame
+sending assoc request
+assoc response
+
+## C6 softAP serial during this run (verbatim)
+I (156213) wifi softAP: station 00:23:45:67:89:ab leave, AID=1, reason=2
+I (156543) wifi:new:<1,0>, old:<1,0>, ap:<1,1>, sta:<255,255>, prof:1, snd_ch_cfg:0x0
+I (156543) wifi:(trc)phytype:CCK, snr:65, maxRate:0, highestRateIdx:0
+I (156553) wifi:ifidx:1, rssi:-15, nf:-80, phytype(0x0, CCK), phymode(0x1, 11b), max_rate:0, he:0, vht:0, ht:0
+I (156563) wifi:station: 00:23:45:67:89:ab join, AID=1, b, 20
+I (156573) wifi softAP: station 00:23:45:67:89:ab join, AID=1
+I (157683) esp_netif_lwip: DHCP server assigned IP to a client, IP is: 192.168.4.2
+I (158143) esp_netif_lwip: DHCP server assigned IP to a client, IP is: 192.168.4.2
+-- C6 SNIFF (promiscuous, frames whose addr2 is 00:20:91:* or 00:23:45:*): first 25 --
+I (155873) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (156213) SNIFF: from-dut fc=b000 len=34 rssi=-12 ch=1 rate=0
+I (156373) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (156543) SNIFF: from-dut fc=0000 len=46 rssi=-15 ch=1 rate=12
+I (156713) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (157103) SNIFF: from-dut fc=0801 len=372 rssi=-15 ch=1 rate=12
+I (157323) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (157683) SNIFF: from-dut fc=0801 len=372 rssi=-15 ch=1 rate=12
+I (158143) SNIFF: from-dut fc=0801 len=372 rssi=-15 ch=1 rate=12
+I (158293) SNIFF: from-dut fc=0801 len=64 rssi=-15 ch=1 rate=12
+I (158463) SNIFF: from-dut fc=0801 len=64 rssi=-15 ch=1 rate=12
+I (158643) SNIFF: from-dut fc=0801 len=64 rssi=-15 ch=1 rate=12
+I (158853) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (159013) SNIFF: from-dut fc=0801 len=64 rssi=-15 ch=1 rate=12
+I (159193) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (159343) SNIFF: from-dut fc=0801 len=64 rssi=-15 ch=1 rate=12
+I (159533) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (159693) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (159873) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (160043) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (160203) SNIFF: from-dut fc=0801 len=64 rssi=-15 ch=1 rate=12
+I (160383) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (160543) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (160713) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (160893) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+
+################################################################################
+# RUN bit21_only_initial  (firmware TXDBG_VARIANT: 1)
+################################################################################
+## counts over the whole 30 s capture
+irq cause 0x00000080 (TX done)   : 0
+irq cause 0x00080000             : 0
+'tx complete' lines              : 0
+open-mac RX 'auth frame' (reply) : 0
+open-mac RX 'assoc response'     : 0
+C6 'join, AID' lines             : 0
+C6 DHCP lease lines              : 0
+C6 SNIFF lines (frames from DUT) : 0
+
+## distinct TXDBG register states (tag ca4 ca8 cac cb0 cause; c38/plcp0 omitted), count
+     5  after-initial ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000
+     5  before-initial ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000
+     5  trigger+0 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000
+     5  trigger+1ms ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000
+
+## DUT serial, first 70 TXDBG lines then the association lines (verbatim, ANSI colour stripped)
+[0;33mW (439) TXDBG: v1 before-initial slot=0 plcp0=00000000 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041c c3c=00000000
+[0;33mW (459) TXDBG: v1 after-initial slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041c c3c=00000000
+[0;33mW (469) TXDBG: v1 trigger+0 slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041c c3c=00000000
+[0;33mW (479) TXDBG: v1 trigger+1ms slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041c c3c=00000000
+[0;33mW (549) TXDBG: v1 before-initial slot=1 plcp0=00000000 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041c c3c=00000000
+[0;33mW (559) TXDBG: v1 after-initial slot=1 plcp0=00696a74 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041c c3c=00000000
+[0;33mW (579) TXDBG: v1 trigger+0 slot=1 plcp0=00696a74 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041c c3c=00000000
+[0;33mW (589) TXDBG: v1 trigger+1ms slot=1 plcp0=00696a74 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041c c3c=00000000
+[0;33mW (659) TXDBG: v1 before-initial slot=2 plcp0=00000000 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041c c3c=00000000
+[0;33mW (669) TXDBG: v1 after-initial slot=2 plcp0=00696a88 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041c c3c=00000000
+[0;33mW (679) TXDBG: v1 trigger+0 slot=2 plcp0=00696a88 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041c c3c=00000000
+[0;33mW (699) TXDBG: v1 trigger+1ms slot=2 plcp0=00696a88 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041c c3c=00000000
+[0;33mW (849) TXDBG: v1 before-initial slot=3 plcp0=00000000 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041c c3c=00000000
+[0;33mW (859) TXDBG: v1 after-initial slot=3 plcp0=00696a9c ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041c c3c=00000000
+[0;33mW (879) TXDBG: v1 trigger+0 slot=3 plcp0=00696a9c ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041c c3c=00000000
+[0;33mW (889) TXDBG: v1 trigger+1ms slot=3 plcp0=00696a9c ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041c c3c=00000000
+[0;33mW (1039) TXDBG: v1 before-initial slot=4 plcp0=00000000 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041c c3c=00000000
+[0;33mW (1049) TXDBG: v1 after-initial slot=4 plcp0=00696ab0 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041c c3c=00000000
+[0;33mW (1069) TXDBG: v1 trigger+0 slot=4 plcp0=00696ab0 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041c c3c=00000000
+[0;33mW (1079) TXDBG: v1 trigger+1ms slot=4 plcp0=00696ab0 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041c c3c=00000000
+-- association / TX lines --
+
+## C6 softAP serial during this run (verbatim)
+-- C6 SNIFF (promiscuous, frames whose addr2 is 00:20:91:* or 00:23:45:*): first 25 --
+
+################################################################################
+# RUN bit21_trigger_only  (firmware TXDBG_VARIANT: 2)
+################################################################################
+## counts over the whole 30 s capture
+irq cause 0x00000080 (TX done)   : 0
+irq cause 0x00080000             : 0
+'tx complete' lines              : 0
+open-mac RX 'auth frame' (reply) : 0
+open-mac RX 'assoc response'     : 0
+C6 'join, AID' lines             : 0
+C6 DHCP lease lines              : 0
+C6 SNIFF lines (frames from DUT) : 0
+
+## distinct TXDBG register states (tag ca4 ca8 cac cb0 cause; c38/plcp0 omitted), count
+     5  after-initial ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000
+     5  before-initial ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000
+     5  trigger+0 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000
+     5  trigger+1ms ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000
+
+## DUT serial, first 70 TXDBG lines then the association lines (verbatim, ANSI colour stripped)
+[0;33mW (439) TXDBG: v2 before-initial slot=0 plcp0=00000000 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000001c c3c=00000000
+[0;33mW (459) TXDBG: v2 after-initial slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000001c c3c=00000000
+[0;33mW (469) TXDBG: v2 trigger+0 slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000001c c3c=00000000
+[0;33mW (479) TXDBG: v2 trigger+1ms slot=0 plcp0=00696a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000001c c3c=00000000
+[0;33mW (549) TXDBG: v2 before-initial slot=1 plcp0=00000000 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000001c c3c=00000000
+[0;33mW (559) TXDBG: v2 after-initial slot=1 plcp0=00496a74 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000001c c3c=00000000
+[0;33mW (579) TXDBG: v2 trigger+0 slot=1 plcp0=00696a74 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000001c c3c=00000000
+[0;33mW (589) TXDBG: v2 trigger+1ms slot=1 plcp0=00696a74 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000001c c3c=00000000
+[0;33mW (659) TXDBG: v2 before-initial slot=2 plcp0=00000000 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041c c3c=00000000
+[0;33mW (669) TXDBG: v2 after-initial slot=2 plcp0=00496a88 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041c c3c=00000000
+[0;33mW (679) TXDBG: v2 trigger+0 slot=2 plcp0=00696a88 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041c c3c=00000000
+[0;33mW (699) TXDBG: v2 trigger+1ms slot=2 plcp0=00696a88 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041c c3c=00000000
+[0;33mW (849) TXDBG: v2 before-initial slot=3 plcp0=00000000 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041c c3c=00000000
+[0;33mW (859) TXDBG: v2 after-initial slot=3 plcp0=00496a9c ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041c c3c=00000000
+[0;33mW (879) TXDBG: v2 trigger+0 slot=3 plcp0=00696a9c ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041c c3c=00000000
+[0;33mW (889) TXDBG: v2 trigger+1ms slot=3 plcp0=00696a9c ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041c c3c=00000000
+[0;33mW (1039) TXDBG: v2 before-initial slot=4 plcp0=00000000 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041c c3c=00000000
+[0;33mW (1049) TXDBG: v2 after-initial slot=4 plcp0=00496ab0 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041c c3c=00000000
+[0;33mW (1069) TXDBG: v2 trigger+0 slot=4 plcp0=00696ab0 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041c c3c=00000000
+[0;33mW (1079) TXDBG: v2 trigger+1ms slot=4 plcp0=00696ab0 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041c c3c=00000000
+-- association / TX lines --
+
+## C6 softAP serial during this run (verbatim)
+-- C6 SNIFF (promiscuous, frames whose addr2 is 00:20:91:* or 00:23:45:*): first 25 --
+
+################################################################################
+# RUN blob_trigger_no_bit21  (firmware TXDBG_VARIANT: 3)
+################################################################################
+## counts over the whole 30 s capture
+irq cause 0x00000080 (TX done)   : 165
+irq cause 0x00080000             : 0
+'tx complete' lines              : 165
+open-mac RX 'auth frame' (reply) : 0
+open-mac RX 'assoc response'     : 1
+C6 'join, AID' lines             : 2
+C6 DHCP lease lines              : 2
+C6 SNIFF lines (frames from DUT) : 156
+
+## distinct TXDBG register states (tag ca4 ca8 cac cb0 cause; c38/plcp0 omitted), count
+   165  after-initial ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000
+   165  before-initial ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000
+   165  irq cause=00000080
+     1  trigger+0
+   164  trigger+0 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000
+   163  trigger+1ms ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000
+     1  trigger+1ms ca4=00000000 ca8=00000000 cac=00000000 cb0=00000001
+   165  txdone-post-clear ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000
+   165  txdone-pre-clear ca4=00000000 ca8=00000000 cac=00000000 cb0=00000001
+
+## DUT serial, first 70 TXDBG lines then the association lines (verbatim, ANSI colour stripped)
+[0;33mW (439) TXDBG: v3 before-initial slot=0 plcp0=00000000 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000001c c3c=00000000
+[0;33mW (459) TXDBG: v3 after-initial slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000001c c3c=00000000
+[0;33mW (469) TXDBG: v3 trigger+0 slot=0 plcp0=c0496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000001c c3c=00000000
+[0;33mW (469) TXDBG: v3 irq cause=00000080
+[0;33mW (479) TXDBG: v3 txdone-pre-clear slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000001 c38=0000001f c3c=00000000
+[0;33mW (509) TXDBG: v3 txdone-post-clear slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000001f c3c=00000000
+[0;33mW (519) TXDBG: v3 trigger+1ms slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000001f c3c=00000000
+[0;33mW (589) TXDBG: v3 before-initial slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000001f c3c=00000000
+[0;33mW (599) TXDBG: v3 after-initial slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000001f c3c=00000000
+[0;33mW (609) TXDBG: v3 trigger+0 slot=0 plcp0=c0496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000001f c3c=00000000
+[0;33mW (619) TXDBG: v3 irq cause=00000080
+[0;33mW (629) TXDBG: v3 txdone-pre-clear slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000001 c38=0000001f c3c=00000000
+[0;33mW (649) TXDBG: v3 txdone-post-clear slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000001f c3c=00000000
+[0;33mW (669) TXDBG: v3 trigger+1ms slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000001f c3c=00000000
+[0;33mW (739) TXDBG: v3 before-initial slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000001f c3c=00000000
+[0;33mW (749) TXDBG: v3 after-initial slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000001f c3c=00000000
+[0;33mW (759) TXDBG: v3 trigger+0 slot=0 plcp0=c0496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000001f c3c=00000000
+[0;33mW (759) TXDBG: v3 irq cause=00000080
+[0;33mW (779) TXDBG: v3 txdone-pre-clear slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000001 c38=0000001f c3c=00000000
+[0;33mW (799) TXDBG: v3 txdone-post-clear slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000001f c3c=00000000
+[0;33mW (809) TXDBG: v3 trigger+1ms slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000001f c3c=00000000
+[0;33mW (959) TXDBG: v3 before-initial slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000001f c3c=00000000
+[0;33mW (969) TXDBG: v3 after-initial slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000001f c3c=00000000
+[0;33mW (989) TXDBG: v3 trigger+0 slot=0 plcp0=c0496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000001f c3c=00000000
+[0;33mW (989) TXDBG: v3 irq cause=00000080
+[0;33mW (999) TXDBG: v3 txdone-pre-clear slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000001 c38=0000001f c3c=00000000
+[0;33mW (1029) TXDBG: v3 txdone-post-clear slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000001f c3c=00000000
+[0;33mW (1039) TXDBG: v3 trigger+1ms slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000001f c3c=00000000
+[0;33mW (1189) TXDBG: v3 before-initial slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (1209) TXDBG: v3 after-initial slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (1219) TXDBG: v3 trigger+0 slot=0 plcp0=c0496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (1219) TXDBG: v3 irq cause=00000080
+[0;33mW (1229) TXDBG: v3 txdone-pre-clear slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000001 c38=0000041f c3c=00000000
+[0;33mW (1259) TXDBG: v3 txdone-post-clear slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (1269) TXDBG: v3 trigger+1ms slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (1419) TXDBG: v3 before-initial slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (1439) TXDBG: v3 after-initial slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1449) TXDBG: v3 trigger+0 slot=0 plcp0=c0496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1449) TXDBG: v3 irq cause=00000080
+[0;33mW (1459) TXDBG: v3 txdone-pre-clear slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000001 c38=0400041f c3c=00000000
+[0;33mW (1489) TXDBG: v3 txdone-post-clear slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1499) TXDBG: v3 trigger+1ms slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1649) TXDBG: v3 before-initial slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1669) TXDBG: v3 after-initial slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1679) TXDBG: v3 trigger+0 slot=0 plcp0=c0496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1679) TXDBG: v3 irq cause=00000080
+[0;33mW (1689) TXDBG: v3 txdone-pre-clear slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000001 c38=0400041f c3c=00000000
+[0;33mW (1719) TXDBG: v3 txdone-post-clear slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1729) TXDBG: v3 trigger+1ms slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1879) TXDBG: v3 before-initial slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1899) TXDBG: v3 after-initial slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1909) TXDBG: v3 trigger+0 slot=0 plcp0=c0496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1909) TXDBG: v3 irq cause=00000080
+[0;33mW (1919) TXDBG: v3 txdone-pre-clear slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000001 c38=0400041f c3c=00000000
+[0;33mW (1949) TXDBG: v3 txdone-post-clear slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1959) TXDBG: v3 trigger+1ms slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (2109) TXDBG: v3 before-initial slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400061f c3c=00000000
+[0;33mW (2129) TXDBG: v3 after-initial slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400061f c3c=00000000
+[0;33mW (2139) TXDBG: v3 trigger+0 slot=0 plcp0=c0496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400061f c3c=00000000
+[0;33mW (2139) TXDBG: v3 irq cause=00000080
+[0;33mW (2159) TXDBG: v3 txdone-pre-clear slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000001 c38=0400061f c3c=00000000
+[0;33mW (2179) TXDBG: v3 txdone-post-clear slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400061f c3c=00000000
+[0;33mW (2189) TXDBG: v3 trigger+1ms slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400061f c3c=00000000
+[0;33mW (2549) TXDBG: v3 before-initial slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400061f c3c=00000000
+[0;33mW (2559) TXDBG: v3 after-initial slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400061f c3c=00000000
+[0;33mW (2579) TXDBG: v3 trigger+0 slot=0 plcp0=c0496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400061f c3c=00000000
+[0;33mW (2579) TXDBG: v3 irq cause=00000080
+[0;33mW (2589) TXDBG: v3 txdone-pre-clear slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000001 c38=0400061f c3c=00000000
+[0;33mW (2619) TXDBG: v3 txdone-post-clear slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400061f c3c=00000000
+[0;33mW (2639) TXDBG: v3 trigger+1ms slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400061f c3c=00000000
+-- association / TX lines --
+ssid matches, changing to authenticating
+transitioning to authenticating
+[0;31mE (2569) hardware.c: HT rate 18 not supported on this chip yet
+sending assoc request
+assoc response
+
+## C6 softAP serial during this run (verbatim)
+I (335833) wifi softAP: station 00:23:45:67:89:ab leave, AID=1, reason=2
+I (336173) wifi:new:<1,0>, old:<1,0>, ap:<1,1>, sta:<255,255>, prof:1, snd_ch_cfg:0x0
+I (336173) wifi:(trc)phytype:CCK, snr:65, maxRate:0, highestRateIdx:0
+I (336173) wifi:ifidx:1, rssi:-15, nf:-80, phytype(0x0, CCK), phymode(0x1, 11b), max_rate:0, he:0, vht:0, ht:0
+I (336183) wifi:station: 00:23:45:67:89:ab join, AID=1, b, 20
+I (336193) wifi softAP: station 00:23:45:67:89:ab join, AID=1
+I (337313) esp_netif_lwip: DHCP server assigned IP to a client, IP is: 192.168.4.2
+I (337763) esp_netif_lwip: DHCP server assigned IP to a client, IP is: 192.168.4.2
+-- C6 SNIFF (promiscuous, frames whose addr2 is 00:20:91:* or 00:23:45:*): first 25 --
+I (335393) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (335833) SNIFF: from-dut fc=b000 len=34 rssi=-12 ch=1 rate=0
+I (335993) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (336163) SNIFF: from-dut fc=0000 len=46 rssi=-15 ch=1 rate=12
+I (336333) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (336733) SNIFF: from-dut fc=0801 len=372 rssi=-15 ch=1 rate=12
+I (336953) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (337313) SNIFF: from-dut fc=0801 len=372 rssi=-15 ch=1 rate=12
+I (337763) SNIFF: from-dut fc=0801 len=372 rssi=-15 ch=1 rate=12
+I (337923) SNIFF: from-dut fc=0801 len=64 rssi=-15 ch=1 rate=12
+I (338083) SNIFF: from-dut fc=0801 len=64 rssi=-15 ch=1 rate=12
+I (338273) SNIFF: from-dut fc=0801 len=64 rssi=-15 ch=1 rate=12
+I (338473) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (338653) SNIFF: from-dut fc=0801 len=64 rssi=-15 ch=1 rate=12
+I (338803) SNIFF: from-dut fc=0801 len=64 rssi=-15 ch=1 rate=12
+I (338983) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (339163) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (339323) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (339493) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (339683) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (340003) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (340173) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (340343) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (340513) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (340693) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+
+################################################################################
+# RUN e204_poke  (firmware TXDBG_VARIANT: 4)
+################################################################################
+## counts over the whole 30 s capture
+irq cause 0x00000080 (TX done)   : 166
+irq cause 0x00080000             : 1
+'tx complete' lines              : 166
+open-mac RX 'auth frame' (reply) : 1
+open-mac RX 'assoc response'     : 1
+C6 'join, AID' lines             : 2
+C6 DHCP lease lines              : 2
+C6 SNIFF lines (frames from DUT) : 157
+
+## distinct TXDBG register states (tag ca4 ca8 cac cb0 cause; c38/plcp0 omitted), count
+   166  after-initial ca4=00000000 ca8=00800000 cac=00000000 cb0=00000000
+   166  before-initial ca4=00000000 ca8=00800000 cac=00000000 cb0=00000000
+   166  irq cause=00000080
+     1  irq cause=00080000
+     2  poke
+     1  poke+0 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000000
+     1  poke+1ms ca4=00000000 ca8=00800000 cac=00000000 cb0=00000000
+     1  poke+21ms ca4=00000000 ca8=00800000 cac=00000000 cb0=00000000
+   166  trigger+0 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000000
+   161  trigger+1ms ca4=00000000 ca8=00800000 cac=00000000 cb0=00000000
+     4  trigger+1ms ca4=00000000 ca8=00800000 cac=00000000 cb0=00000001
+     1  txdone-post-clear ca4=000
+     1  txdone-post-clear ca4=00000
+   164  txdone-post-clear ca4=00000000 ca8=00800000 cac=00000000 cb0=00000000
+   166  txdone-pre-clear ca4=00000000 ca8=00800000 cac=00000000 cb0=00000001
+
+## DUT serial, first 70 TXDBG lines then the association lines (verbatim, ANSI colour stripped)
+[0;33mW (439) TXDBG: v4 poke +0xcd0 before=00000000
+[0;33mW (449) TXDBG: v4 irq cause=00080000
+[0;33mW (459) TXDBG: v4 poke +0xcd0 after=00200000
+[0;33mW (459) TXDBG: v4 poke+0 slot=7 plcp0=00200000 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000000 c38=0000001c c3c=00000000
+[0;33mW (469) TXDBG: v4 poke+1ms slot=7 plcp0=00200000 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000000 c38=0000001c c3c=00000000
+[0;33mW (509) TXDBG: v4 poke+21ms slot=7 plcp0=00200000 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000000 c38=0000001c c3c=00000000
+[0;33mW (509) TXDBG: v4 before-initial slot=0 plcp0=00000000 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000000 c38=0000001c c3c=00000000
+[0;33mW (519) TXDBG: v4 after-initial slot=0 plcp0=00496a60 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000000 c38=0000001c c3c=00000000
+[0;33mW (529) TXDBG: v4 trigger+0 slot=0 plcp0=c0496a60 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000000 c38=0000001c c3c=00000000
+[0;33mW (529) TXDBG: v4 irq cause=00000080
+[0;33mW (549) TXDBG: v4 txdone-pre-clear slot=0 plcp0=00496a60 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000001 c38=0000001f c3c=00000000
+[0;33mW (569) TXDBG: v4 txdone-post-clear slot=0 plcp0=00496a60 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000000 c38=0000001f c3c=00000000
+[0;33mW (579) TXDBG: v4 trigger+1ms slot=0 plcp0=00496a60 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000000 c38=0000001f c3c=00000000
+[0;33mW (649) TXDBG: v4 before-initial slot=0 plcp0=00496a60 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000000 c38=0000001f c3c=00000000
+[0;33mW (669) TXDBG: v4 after-initial slot=0 plcp0=00496a60 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000000 c38=0000001f c3c=00000000
+[0;33mW (679) TXDBG: v4 trigger+0 slot=0 plcp0=c0496a60 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000000 c38=0000001f c3c=00000000
+[0;33mW (679) TXDBG: v4 irq cause=00000080
+[0;33mW (699) TXDBG: v4 txdone-pre-clear slot=0 plcp0=00496a60 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000001 c38=0000001f c3c=00000000
+[0;33mW (719) TXDBG: v4 txdone-post-clear slot=0 plcp0=00496a60 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000000 c38=0000001f c3c=00000000
+[0;33mW (729) TXDBG: v4 trigger+1ms slot=0 plcp0=00496a60 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000000 c38=0000001f c3c=00000000
+[0;33mW (799) TXDBG: v4 before-initial slot=0 plcp0=00496a60 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000000 c38=0000001f c3c=00000000
+[0;33mW (809) TXDBG: v4 after-initial slot=0 plcp0=00496a60 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000000 c38=0000001f c3c=00000000
+[0;33mW (829) TXDBG: v4 trigger+0 slot=0 plcp0=c0496a60 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000000 c38=0000001f c3c=00000000
+[0;33mW (829) TXDBG: v4 irq cause=00000080
+[0;33mW (849) TXDBG: v4 txdone-pre-clear slot=0 plcp0=00496a60 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000001 c38=0000001f c3c=00000000
+[0;33mW (869) TXDBG: v4 txdone-post-clear slot=0 plcp0=00496a60 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000000 c38=0000001f c3c=00000000
+[0;33mW (879) TXDBG: v4 trigger+1ms slot=0 plcp0=00496a60 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000000 c38=0000001f c3c=00000000
+[0;33mW (969) TXDBG: v4 before-initial slot=0 plcp0=00496a60 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000000 c38=0000001f c3c=00000000
+[0;33mW (979) TXDBG: v4 after-initial slot=0 plcp0=00496a60 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000000 c38=0000001f c3c=00000000
+[0;33mW (989) TXDBG: v4 trigger+0 slot=0 plcp0=c0496a60 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000000 c38=0000001f c3c=00000000
+[0;33mW (989) TXDBG: v4 irq cause=00000080
+[0;33mW (1009) TXDBG: v4 txdone-pre-clear slot=0 plcp0=00496a60 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000001 c38=0000001f c3c=00000000
+[0;33mW (1029) TXDBG: v4 txdone-post-clear slot=0 plcp0=00496a60 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000000 c38=0000001f c3c=00000000
+[0;33mW (1049) TXDBG: v4 trigger+1ms slot=0 plcp0=00496a60 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000000 c38=0000001f c3c=00000000
+[0;33mW (1199) TXDBG: v4 before-initial slot=0 plcp0=00496a60 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000000 c38=0000001f c3c=00000000
+[0;33mW (1219) TXDBG: v4 after-initial slot=0 plcp0=00496a60 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000000 c38=0000001f c3c=00000000
+[0;33mW (1229) TXDBG: v4 trigger+0 slot=0 plcp0=c0496a60 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000000 c38=0000001f c3c=00000000
+[0;33mW (1229) TXDBG: v4 irq cause=00000080
+[0;33mW (1239) TXDBG: v4 txdone-pre-clear slot=0 plcp0=00496a60 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000001 c38=0000001f c3c=00000000
+[0;33mW (1269) TXDBG: v4 txdone-post-clear slot=0 plcp0=00496a60 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000000 c38=0000001f c3c=00000000
+[0;33mW (1279) TXDBG: v4 trigger+1ms slot=0 plcp0=00496a60 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000000 c38=0000001f c3c=00000000
+[0;33mW (1429) TXDBG: v4 before-initial slot=0 plcp0=00496a60 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000000 c38=0400001f c3c=00000000
+[0;33mW (1449) TXDBG: v4 after-initial slot=0 plcp0=00496a60 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000000 c38=0400001f c3c=00000000
+[0;33mW (1459) TXDBG: v4 trigger+0 slot=0 plcp0=c0496a60 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000000 c38=0400001f c3c=00000000
+[0;33mW (1459) TXDBG: v4 irq cause=00000080
+[0;33mW (1469) TXDBG: v4 txdone-pre-clear slot=0 plcp0=00496a60 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000001 c38=0400001f c3c=00000000
+[0;33mW (1499) TXDBG: v4 txdone-post-clear slot=0 plcp0=00496a60 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000000 c38=0400001f c3c=00000000
+[0;33mW (1509) TXDBG: v4 trigger+1ms slot=0 plcp0=00496a60 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000000 c38=0400001f c3c=00000000
+[0;33mW (1659) TXDBG: v4 before-initial slot=0 plcp0=00496a60 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000000 c38=0400001f c3c=00000000
+[0;33mW (1679) TXDBG: v4 after-initial slot=0 plcp0=00496a60 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000000 c38=0400001f c3c=00000000
+[0;33mW (1689) TXDBG: v4 trigger+0 slot=0 plcp0=c0496a60 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000000 c38=0400001f c3c=00000000
+[0;33mW (1689) TXDBG: v4 irq cause=00000080
+[0;33mW (1699) TXDBG: v4 txdone-pre-clear slot=0 plcp0=00496a60 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000001 c38=0400001f c3c=00000000
+[0;33mW (1729) TXDBG: v4 txdone-post-clear slot=0 plcp0=00496a60 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000000 c38=0400001f c3c=00000000
+[0;33mW (1739) TXDBG: v4 trigger+1ms slot=0 plcp0=00496a60 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000000 c38=0400001f c3c=00000000
+[0;33mW (1889) TXDBG: v4 before-initial slot=0 plcp0=00496a60 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000000 c38=0400001f c3c=00000000
+[0;33mW (1909) TXDBG: v4 after-initial slot=0 plcp0=00496a60 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000000 c38=0400001f c3c=00000000
+[0;33mW (1919) TXDBG: v4 trigger+0 slot=0 plcp0=c0496a60 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000000 c38=0400001f c3c=00000000
+[0;33mW (1919) TXDBG: v4 irq cause=00000080
+[0;33mW (1929) TXDBG: v4 txdone-pre-clear slot=0 plcp0=00496a60 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000001 c38=0400001f c3c=00000000
+[0;33mW (1959) TXDBG: v4 txdone-post-clear slot=0 plcp0=00496a60 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000000 c38=0400001f c3c=00000000
+[0;33mW (1969) TXDBG: v4 trigger+1ms slot=0 plcp0=00496a60 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000000 c38=0400001f c3c=00000000
+[0;33mW (2099) TXDBG: v4 before-initial slot=0 plcp0=00496a60 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (2119) TXDBG: v4 after-initial slot=0 plcp0=00496a60 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (2129) TXDBG: v4 trigger+0 slot=0 plcp0=c0496a60 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (2129) TXDBG: v4 irq cause=00000080
+[0;33mW (2149) TXDBG: v4 txdone-pre-clear slot=0 plcp0=00496a60 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000001 c38=0400041f c3c=00000000
+[0;33mW (2169) TXDBG: v4 txdone-post-clear slot=0 plcp0=00496a60 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000000 c38=0400061f c3c=00000000
+[0;33mW (2189) TXDBG: v4 trigger+1ms slot=0 plcp0=00496a60 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000000 c38=0400061f c3c=00000000
+[0;33mW (2439) TXDBG: v4 before-initial slot=0 plcp0=00496a60 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000000 c38=0400061f c3c=00000000
+-- association / TX lines --
+[0;33mW (439) TXDBG: v4 poke +0xcd0 before=00000000
+[0;33mW (459) TXDBG: v4 poke +0xcd0 after=00200000
+[0;33mW (459) TXDBG: v4 poke+0 slot=7 plcp0=00200000 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000000 c38=0000001c c3c=00000000
+[0;33mW (469) TXDBG: v4 poke+1ms slot=7 plcp0=00200000 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000000 c38=0000001c c3c=00000000
+[0;33mW (509) TXDBG: v4 poke+21ms slot=7 plcp0=00200000 ca4=00000000 ca8=00800000 cac=00000000 cb0=00000000 c38=0000001c c3c=00000000
+ssid matches, changing to authenticating
+transitioning to authenticating
+[0;31mE (2459) hardware.c: HT rate 18 not supported on this chip yet
+auth frame
+sending assoc request
+assoc response
+
+## C6 softAP serial during this run (verbatim)
+I (395313) wifi softAP: station 00:23:45:67:89:ab leave, AID=1, reason=2
+I (395653) wifi:new:<1,0>, old:<1,0>, ap:<1,1>, sta:<255,255>, prof:1, snd_ch_cfg:0x0
+I (395653) wifi:(trc)phytype:CCK, snr:65, maxRate:0, highestRateIdx:0
+I (395663) wifi:ifidx:1, rssi:-15, nf:-80, phytype(0x0, CCK), phymode(0x1, 11b), max_rate:0, he:0, vht:0, ht:0
+I (395673) wifi:station: 00:23:45:67:89:ab join, AID=1, b, 20
+I (395673) wifi softAP: station 00:23:45:67:89:ab join, AID=1
+I (396793) esp_netif_lwip: DHCP server assigned IP to a client, IP is: 192.168.4.2
+I (397253) esp_netif_lwip: DHCP server assigned IP to a client, IP is: 192.168.4.2
+-- C6 SNIFF (promiscuous, frames whose addr2 is 00:20:91:* or 00:23:45:*): first 25 --
+I (394983) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (395313) SNIFF: from-dut fc=b000 len=34 rssi=-12 ch=1 rate=0
+I (395483) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (395653) SNIFF: from-dut fc=0000 len=46 rssi=-15 ch=1 rate=12
+I (395823) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (396213) SNIFF: from-dut fc=0801 len=372 rssi=-15 ch=1 rate=12
+I (396443) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (396793) SNIFF: from-dut fc=0801 len=372 rssi=-15 ch=1 rate=12
+I (397253) SNIFF: from-dut fc=0801 len=372 rssi=-15 ch=1 rate=12
+I (397403) SNIFF: from-dut fc=0801 len=64 rssi=-15 ch=1 rate=12
+I (397573) SNIFF: from-dut fc=0801 len=64 rssi=-15 ch=1 rate=12
+I (397753) SNIFF: from-dut fc=0801 len=64 rssi=-15 ch=1 rate=12
+I (397963) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (398123) SNIFF: from-dut fc=0801 len=64 rssi=-15 ch=1 rate=12
+I (398293) SNIFF: from-dut fc=0801 len=64 rssi=-15 ch=1 rate=12
+I (398473) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (398643) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (398803) SNIFF: from-dut fc=8000 len=70 rssi=-11 ch=1 rate=0
+I (398983) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (399153) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (399313) SNIFF: from-dut fc=0801 len=64 rssi=-15 ch=1 rate=12
+I (399493) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (399663) SNIFF: from-dut fc=8000 len=70 rssi=-11 ch=1 rate=0
+I (399823) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (400003) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+
+################################################################################
+# RUN poke_queue0  (firmware TXDBG_VARIANT: 5)
+################################################################################
+## counts over the whole 30 s capture
+irq cause 0x00000080 (TX done)   : 165
+irq cause 0x00080000             : 0
+'tx complete' lines              : 165
+open-mac RX 'auth frame' (reply) : 1
+open-mac RX 'assoc response'     : 1
+C6 'join, AID' lines             : 2
+C6 DHCP lease lines              : 2
+C6 SNIFF lines (frames from DUT) : 156
+
+## distinct TXDBG register states (tag ca4 ca8 cac cb0 cause; c38/plcp0 omitted), count
+     1  
+   165  after-initial ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000
+   166  before-initial ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000
+   165  irq cause=00000080
+     2  poke
+     1  poke+0 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000
+     1  poke+1ms ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000
+     1  poke+21ms ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000
+     1  trigger+0 ca4=00000000
+   165  trigger+0 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000
+   164  trigger+1ms ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000
+     1  trigger+1ms ca4=00000000 ca8=00000000 cac=00000000 cb0=00000001
+   165  txdone-post-clear ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000
+   165  txdone-pre-clear ca4=00000000 ca8=00000000 cac=00000000 cb0=00000001
+
+## DUT serial, first 70 TXDBG lines then the association lines (verbatim, ANSI colour stripped)
+[0;33mW (439) TXDBG: v5 poke 60033d08 before=00000000
+[0;33mW (449) TXDBG: v5 poke 60033d08 after=00200000
+[0;33mW (449) TXDBG: v5 poke+0 slot=0 plcp0=00200000 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041c c3c=00000000
+[0;33mW (469) TXDBG: v5 poke+1ms slot=0 plcp0=00200000 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041c c3c=00000000
+[0;33mW (499) TXDBG: v5 poke+21ms slot=0 plcp0=00200000 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041c c3c=00000000
+[0;33mW (499) TXDBG: v5 before-initial slot=0 plcp0=00200000 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041c c3c=00000000
+[0;33mW (509) TXDBG: v5 after-initial slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041c c3c=00000000
+[0;33mW (519) TXDBG: v5 trigger+0 slot=0 plcp0=c0496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041c c3c=00000000
+[0;33mW (519) TXDBG: v5 irq cause=00000080
+[0;33mW (539) TXDBG: v5 txdone-pre-clear slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000001 c38=0000041f c3c=00000000
+[0;33mW (559) TXDBG: v5 txdone-post-clear slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (579) TXDBG: v5 trigger+1ms slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (649) TXDBG: v5 before-initial slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (659) TXDBG: v5 after-initial slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (669) TXDBG: v5 trigger+0 slot=0 plcp0=c0496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (669) TXDBG: v5 irq cause=00000080
+[0;33mW (689) TXDBG: v5 txdone-pre-clear slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000001 c38=0000041f c3c=00000000
+[0;33mW (709) TXDBG: v5 txdone-post-clear slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (719) TXDBG: v5 trigger+1ms slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (789) TXDBG: v5 before-initial slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (799) TXDBG: v5 after-initial slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (819) TXDBG: v5 trigger+0 slot=0 plcp0=c0496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (819) TXDBG: v5 irq cause=00000080
+[0;33mW (829) TXDBG: v5 txdone-pre-clear slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000001 c38=0000041f c3c=00000000
+[0;33mW (849) TXDBG: v5 txdone-post-clear slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (869) TXDBG: v5 trigger+1ms slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (1019) TXDBG: v5 before-initial slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (1029) TXDBG: v5 after-initial slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (1049) TXDBG: v5 trigger+0 slot=0 plcp0=c0496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (1049) TXDBG: v5 irq cause=00000080
+[0;33mW (1059) TXDBG: v5 txdone-pre-clear slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000001 c38=0000041f c3c=00000000
+[0;33mW (1089) TXDBG: v5 txdone-post-clear slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (1099) TXDBG: v5 trigger+1ms slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (1219) TXDBG: v5 before-initial slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (1239) TXDBG: v5 after-initial slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (1249) TXDBG: v5 trigger+0 slot=0 plcp0=c0496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (1249) TXDBG: v5 irq cause=00000080
+[0;33mW (1259) TXDBG: v5 txdone-pre-clear slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000001 c38=0000041f c3c=00000000
+[0;33mW (1289) TXDBG: v5 txdone-post-clear slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (1299) TXDBG: v5 trigger+1ms slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041f c3c=00000000
+[0;33mW (1449) TXDBG: v5 before-initial slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1469) TXDBG: v5 after-initial slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1479) TXDBG: v5 trigger+0 slot=0 plcp0=c0496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1479) TXDBG: v5 irq cause=00000080
+[0;33mW (1489) TXDBG: v5 txdone-pre-clear slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000001 c38=0400041f c3c=00000000
+[0;33mW (1519) TXDBG: v5 txdone-post-clear slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1539) TXDBG: v5 trigger+1ms slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1619) TXDBG: v5 before-initial slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1639) TXDBG: v5 after-initial slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1649) TXDBG: v5 trigger+0 slot=0 plcp0=c0496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1649) TXDBG: v5 irq cause=00000080
+[0;33mW (1659) TXDBG: v5 txdone-pre-clear slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000001 c38=0400041f c3c=00000000
+[0;33mW (1689) TXDBG: v5 txdone-post-clear slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1699) TXDBG: v5 trigger+1ms slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1849) TXDBG: v5 before-initial slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1869) TXDBG: v5 after-initial slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1879) TXDBG: v5 trigger+0 slot=0 plcp0=c0496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1879) TXDBG: v5 irq cause=00000080
+[0;33mW (1889) TXDBG: v5 txdone-pre-clear slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000001 c38=0400041f c3c=00000000
+[0;33mW (1919) TXDBG: v5 txdone-post-clear slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (1929) TXDBG: v5 trigger+1ms slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (2049) TXDBG: v5 before-initial slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (2069) TXDBG: v5 after-initial slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (2079) TXDBG: v5 trigger+0 slot=0 plcp0=c0496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (2089) TXDBG: v5 irq cause=00000080
+[0;33mW (2099) TXDBG: v5 txdone-pre-clear slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000001 c38=0400041f c3c=00000000
+[0;33mW (2119) TXDBG: v5 txdone-post-clear slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (2139) TXDBG: v5 trigger+1ms slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (2219) TXDBG: v5 before-initial slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+[0;33mW (2239) TXDBG: v5 after-initial slot=0 plcp0=00496a60 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0400041f c3c=00000000
+-- association / TX lines --
+[0;33mW (439) TXDBG: v5 poke 60033d08 before=00000000
+[0;33mW (449) TXDBG: v5 poke 60033d08 after=00200000
+[0;33mW (449) TXDBG: v5 poke+0 slot=0 plcp0=00200000 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041c c3c=00000000
+[0;33mW (469) TXDBG: v5 poke+1ms slot=0 plcp0=00200000 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041c c3c=00000000
+[0;33mW (499) TXDBG: v5 poke+21ms slot=0 plcp0=00200000 ca4=00000000 ca8=00000000 cac=00000000 cb0=00000000 c38=0000041c c3c=00000000
+ssid matches, changing to authenticating
+transitioning 
+[0;31mE (2769) hardware.c: HT rate 18 not supported on this chip yet
+auth frame
+sending assoc request
+assoc response
+
+## C6 softAP serial during this run (verbatim)
+I (1076073) wifi softAP: station 00:23:45:67:89:ab leave, AID=1, reason=2
+I (1076413) wifi:new:<1,0>, old:<1,0>, ap:<1,1>, sta:<255,255>, prof:1, snd_ch_cfg:0x0
+I (1076413) wifi:(trc)phytype:CCK, snr:65, maxRate:0, highestRateIdx:0
+I (1076423) wifi:ifidx:1, rssi:-15, nf:-80, phytype(0x0, CCK), phymode(0x1, 11b), max_rate:0, he:0, vht:0, ht:0
+I (1076433) wifi:station: 00:23:45:67:89:ab join, AID=1, b, 20
+I (1076433) wifi softAP: station 00:23:45:67:89:ab join, AID=1
+I (1077553) esp_netif_lwip: DHCP server assigned IP to a client, IP is: 192.168.4.2
+I (1078003) esp_netif_lwip: DHCP server assigned IP to a client, IP is: 192.168.4.2
+-- C6 SNIFF (promiscuous, frames whose addr2 is 00:20:91:* or 00:23:45:*): first 25 --
+I (1075793) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (1076073) SNIFF: from-dut fc=b000 len=34 rssi=-12 ch=1 rate=0
+I (1076233) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (1076413) SNIFF: from-dut fc=0000 len=46 rssi=-15 ch=1 rate=12
+I (1076573) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (1076973) SNIFF: from-dut fc=0801 len=372 rssi=-15 ch=1 rate=12
+I (1077193) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (1077543) SNIFF: from-dut fc=0801 len=372 rssi=-15 ch=1 rate=12
+I (1078003) SNIFF: from-dut fc=0801 len=372 rssi=-15 ch=1 rate=12
+I (1078143) SNIFF: from-dut fc=0801 len=64 rssi=-15 ch=1 rate=12
+I (1078353) SNIFF: from-dut fc=0801 len=64 rssi=-15 ch=1 rate=12
+I (1078533) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (1078733) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (1078883) SNIFF: from-dut fc=0801 len=64 rssi=-15 ch=1 rate=12
+I (1079033) SNIFF: from-dut fc=0801 len=64 rssi=-15 ch=1 rate=12
+I (1079223) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (1079403) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (1079563) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (1079743) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (1079893) SNIFF: from-dut fc=0801 len=64 rssi=-15 ch=1 rate=12
+I (1080073) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (1080243) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (1080413) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (1080583) SNIFF: from-dut fc=8000 len=70 rssi=-12 ch=1 rate=0
+I (1080743) SNIFF: from-dut fc=0801 len=64 rssi=-15 ch=1 rate=12

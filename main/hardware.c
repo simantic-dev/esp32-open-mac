@@ -102,6 +102,27 @@ void request_channel_change(uint8_t channel) {
 }
 
 
+// TXDBG: silicon debug for the TX trigger (branch silicon/tx-trigger). TXDBG_VARIANT:
+// 0 = blob trigger (initial PLCP0 has bit 21, then |= 0xc0000000); 1 = bit 21 only (no 0xc0000000);
+// 4 = as 0, plus a one-off literal E204 poke of bit 21 into +0xcd0; 5 = same poke into +0xd08 (queue 0)
+// 2 = initial word without bit 21, then trigger by |= bit 21 only; 3 = initial without bit 21, then |= 0xc0000000
+// Built without -DTXDBG_VARIANT=n this is all compiled out and the TX path is unchanged (= variant 0).
+#ifdef TXDBG_VARIANT
+#define TXDBG_ON 1
+#include "esp_rom_sys.h"
+#else
+#define TXDBG_VARIANT 0
+#endif
+#ifdef TXDBG_ON
+static void txdbg(const char* tag, uint32_t slot) {
+	ESP_LOGW("TXDBG", "v%d %s slot=%u plcp0=%08x ca4=%08x ca8=%08x cac=%08x cb0=%08x c38=%08x c3c=%08x", TXDBG_VARIANT, tag, (unsigned) slot,
+		(unsigned) MAC_TX_PLCP0_BASE[MAC_TX_PLCP0_OS*slot], (unsigned) MAC_REG(0xca4), (unsigned) MAC_REG(0xca8),
+		(unsigned) MAC_REG(0xcac), (unsigned) MAC_REG(0xcb0), (unsigned) MAC_REG(0xc38), (unsigned) MAC_REG(0xc3c));
+}
+#else
+#define txdbg(...) ((void)0)
+#endif
+
 bool transmit_80211_frame(rs_smart_frame_t* frame) {
 	uint32_t slot = 0;
 
@@ -146,7 +167,29 @@ bool transmit_80211_frame(rs_smart_frame_t* frame) {
 
 	WIFI_TX_CONFIG_BASE[WIFI_TX_CONFIG_OS*slot] = WIFI_TX_CONFIG_BASE[WIFI_TX_CONFIG_OS * slot] | 0xa;
 
+#if defined(TXDBG_ON) && (TXDBG_VARIANT == 4 || TXDBG_VARIANT == 5)
+	// E204 literal: write bit 21 alone to an idle queue word, no descriptor, once (4: +0xcd0 = blob queue 7, 5: +0xd08 = queue 0)
+	static bool poked;
+	if (!poked) {
+		poked = true;
+		volatile uint32_t* w = _MMIO_ADDR(WIFI_MAC_BASE + (TXDBG_VARIANT == 4 ? 0xcd0 : 0xd08));
+		ESP_LOGW("TXDBG", "v%d poke %08x before=%08x", TXDBG_VARIANT, (unsigned) (uintptr_t) w, (unsigned) *w);
+		*w = 1u << 21;
+		ESP_LOGW("TXDBG", "v%d poke %08x after=%08x", TXDBG_VARIANT, (unsigned) (uintptr_t) w, (unsigned) *w);
+		txdbg("poke+0", TXDBG_VARIANT == 4 ? 7 : 0);
+		esp_rom_delay_us(1000);
+		txdbg("poke+1ms", TXDBG_VARIANT == 4 ? 7 : 0);
+		esp_rom_delay_us(20000);
+		txdbg("poke+21ms", TXDBG_VARIANT == 4 ? 7 : 0);
+	}
+#endif
+	txdbg("before-initial", slot);
+#if TXDBG_VARIANT >= 2
+	MAC_TX_PLCP0_BASE[MAC_TX_PLCP0_OS*slot] = (((uint32_t)(tx_item)) & 0xfffff) | (0x00400000);
+#else
 	MAC_TX_PLCP0_BASE[MAC_TX_PLCP0_OS*slot] = (((uint32_t)(tx_item)) & 0xfffff) | (0x00600000);
+#endif
+	txdbg("after-initial", slot);
 	uint32_t rate = frame->rate;  // see wifi_phy_rate_t
 	uint32_t is_ht = (rate >= 0x10);
 	uint32_t is_short_gi = (rate >= 0x18);
@@ -193,7 +236,16 @@ bool transmit_80211_frame(rs_smart_frame_t* frame) {
 	WIFI_TX_CONFIG_BASE[WIFI_TX_CONFIG_OS*slot] |= 0x00003000;
 	
 	// Transmit: setting the 0xc0000000 bit in MAC_TX_PLCP0 enables transmission
+#if TXDBG_VARIANT == 0 || TXDBG_VARIANT == 3 || TXDBG_VARIANT == 4 || TXDBG_VARIANT == 5
 	MAC_TX_PLCP0_BASE[MAC_TX_PLCP0_OS*slot] |= 0xc0000000;
+#elif TXDBG_VARIANT == 2
+	MAC_TX_PLCP0_BASE[MAC_TX_PLCP0_OS*slot] |= (1u << 21);
+#endif
+	txdbg("trigger+0", slot);
+#ifdef TXDBG_ON
+	esp_rom_delay_us(1000);
+#endif
+	txdbg("trigger+1ms", slot);
 	return true;
 }
 
@@ -245,6 +297,7 @@ static void change_channel_to(uint8_t channel) {
 // - make sure we only start transmitting after everything is initialized
 // - find a way to recover from not getting an interrupt
 static void processTxComplete() {
+	txdbg("txdone-pre-clear", 0);
 	uint32_t txq_state_complete = WIFI_TXQ_GET_STATE_COMPLETE;
 	ESP_LOGW(TAG, "tx complete = %lx", txq_state_complete);
 	if (txq_state_complete == 0) {
@@ -254,6 +307,7 @@ static void processTxComplete() {
 	ESP_LOGW(TAG, "slot %lx is now free again", slot);
 	uint32_t clear_mask = 1 << slot;
 	WIFI_TXQ_CLR_STATE_COMPLETE |= clear_mask;
+	txdbg("txdone-post-clear", slot);
 	// Periodic power calibration
 	static uint8_t ctr = 0;
 	ctr++;
@@ -529,7 +583,11 @@ void wifi_hardware_task(void* pvArguments) {
 		if (xQueueReceive(hardware_event_queue, &(queue_entry), 10)) {
 			if (queue_entry.type == RX_ENTRY) {
 				uint32_t cause = queue_entry.content.rx.interrupt_received;
+#ifdef TXDBG_ON
+				if (cause & (0x80 | 0x80000 | 0x100)) ESP_LOGW("TXDBG", "v%d irq cause=%08x", TXDBG_VARIANT, (unsigned) cause);
+#else
 				// ESP_LOGW(TAG, "interrupt = 0x%08lx", cause);
+#endif
 				if (cause & 0x800) {
 					// Watchdog panic
 					// TODO process this
