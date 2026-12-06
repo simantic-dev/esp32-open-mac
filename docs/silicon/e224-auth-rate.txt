@@ -1,0 +1,57 @@
+E224: auth frame sent at 1 Mbps (rate 0) instead of rate 0x18 (HT MCS0 SGI) that S3/C3 refuse
+date: 2026-12-06
+issue: simantic-dev/esp-open-radio#147
+boards: ESP32-S3 + ESP32-C3 running open-mac at the same time, C6 as AP (channel 1)
+  ESP32-S3 rev v0.2 /dev/cu.usbserial-0001 (STA eFuse MAC e8:3d:c1:e2:b0:40); ESP32-C3 rev v0.4 /dev/cu.usbmodem1101 (STA eFuse MAC 14:63:93:c8:90:00)
+  peer: ESP32-C6 (ac:eb:e6:0c:8e:41 AP), stock ESP-IDF v5.4.4 softAP, OPEN, SSID meshtest, channel 1, plus a promiscuous callback that logs "SNIFF from-dut" for every non-beacon frame whose addr2 is 5 bytes e8:3d:c1:e2:b0 (S3) or 14:63:93:c8:90 (C3) and counts DUT beacons (local addition, NOT part of the stock example; the only on-air evidence, no external sniffer)
+commit: 8e0e19b1e111a32fbbacc107e31f563330ce2469 (+ the working-tree change of this commit)
+toolchain: ESP-IDF v5.0.1, tools/env.sh (PR #3), -DCOMPONENTS=main
+build: . tools/env.sh esp32s3|esp32c3 && idf.py -DCOMPONENTS=main build   (C3: BINDGEN_EXTRA_CLANG_ARGS=-isystem <riscv32-esp-elf 11.2.0 include>; S3: IDF's xtensa-esp32s3-elf 11.2.0 gcc first in PATH, BINDGEN_EXTRA_CLANG_ARGS_xtensa_esp32s3_none_elf=-isystem <its newlib include>)
+flash: python -m esptool --chip <esp32s3|esp32c3> -p <port> -b 460800 --before default_reset --after <no_reset|hard_reset> write_flash --flash_mode dio --flash_size 2MB --flash_freq 80m 0x0 build/bootloader/bootloader.bin 0x8000 build/partition_table/partition-table.bin 0x10000 build/esp32-open-mac.bin
+capture: 115200 8N1, RTS pulse reset of both DUTs at the same time (DTR/RTS deasserted otherwise); C6 logged continuously on its own port, wall clock prefixes are the host's
+RESULT: 'HT rate 18 not supported on this chip yet' is gone on both chips (0 occurrences in runs i and j; it appeared 4+ times in the first 3 s of every run before, see the e223 log). Note: 0x18 is not a legacy rate code, in wifi_phy_rate_t it is WIFI_PHY_RATE_MCS0_SGI, so it was HT and correctly classified; the caller (Rust send_authenticate) asked for a rate the S3/C3 TX path cannot do, and the C code silently forced rate 0 anyway. The fix asks for rate 0 up front, which is byte-for-byte what was actually sent before. S3: auth success + C6 join/DHCP in both runs. C3: still nothing on air (esp-open-radio#146).
+## run i: C6 AP log (stock IDF 5.4.4 softAP + promiscuous SNIFF, wall clock from 09:06:43), join/DHCP/DUT frames
+[09:06:46] I (287753) SNIFF: from-dut S3 fc=b000 len=34 rssi=-12 ch=1 rate=0 a1=ac:eb:e6:0c:8e:41 a2=e8:3d:c1:e2:b0:40
+[09:06:46] I (287903) SNIFF: from-dut S3 fc=0000 len=46 rssi=-16 ch=1 rate=12 a1=ac:eb:e6:0c:8e:41 a2=e8:3d:c1:e2:b0:40
+[09:06:46] I (287923) wifi:station: e8:3d:c1:e2:b0:40 join, AID=1, b, 20
+[09:06:46] I (287933) wifi softAP: station e8:3d:c1:e2:b0:40 join, AID=1
+[09:06:46] I (288283) SNIFF: from-dut S3 fc=0801 len=372 rssi=-16 ch=1 rate=12 a1=ac:eb:e6:0c:8e:41 a2=e8:3d:c1:e2:b0:40
+[09:06:47] I (288743) SNIFF: from-dut S3 fc=0801 len=372 rssi=-16 ch=1 rate=12 a1=ac:eb:e6:0c:8e:41 a2=e8:3d:c1:e2:b0:40
+[09:06:47] I (288743) esp_netif_lwip: DHCP server assigned IP to a client, IP is: 192.168.4.2
+[09:06:47] I (289113) SNIFF: from-dut S3 fc=0801 len=64 rssi=-16 ch=1 rate=12 a1=ac:eb:e6:0c:8e:41 a2=e8:3d:c1:e2:b0:40
+[09:06:47] I (289183) SNIFF: from-dut S3 fc=0801 len=64 rssi=-16 ch=1 rate=12 a1=ac:eb:e6:0c:8e:41 a2=e8:3d:c1:e2:b0:40
+[09:06:47] I (289623) SNIFF: from-dut S3 fc=0801 len=64 rssi=-16 ch=1 rate=12 a1=ac:eb:e6:0c:8e:41 a2=e8:3d:c1:e2:b0:40
+[09:06:48] I (289953) SNIFF: from-dut S3 fc=0801 len=64 rssi=-16 ch=1 rate=12 a1=ac:eb:e6:0c:8e:41 a2=e8:3d:c1:e2:b0:40
+[09:06:49] I (290973) SNIFF: from-dut S3 fc=0801 len=64 rssi=-16 ch=1 rate=12 a1=ac:eb:e6:0c:8e:41 a2=e8:3d:c1:e2:b0:40
+C6 SNIFF lines from S3: 14   from C3: 0
+[09:07:44] I (345623) SNIFF: dut-beacons-so-far=3190
+## run i: S3 serial (/dev/cu.usbserial-0001), lines matching: main: STA MAC|HT rate|transitioning to auth|received auth success|auth frame
+I (339) main: STA MAC e8:3d:c1:e2:b0:40 AP MAC e8:3d:c1:e2:b0:41
+transitioning to authenticating
+auth frame
+received auth success, transition to associate
+## run i: C3 serial (/dev/cu.usbmodem1101), lines matching: main: STA MAC|HT rate|transitioning to auth|received auth success|auth frame
+I (298) main: STA MAC 14:63:93:c8:90:00 AP MAC 14:63:93:c8:90:01
+## run j: C6 AP log (stock IDF 5.4.4 softAP + promiscuous SNIFF, wall clock from 09:07:51), join/DHCP/DUT frames
+[09:07:53] I (355333) SNIFF: from-dut S3 fc=b000 len=34 rssi=-13 ch=1 rate=0 a1=ac:eb:e6:0c:8e:41 a2=e8:3d:c1:e2:b0:40
+[09:07:53] I (355473) SNIFF: from-dut S3 fc=0000 len=46 rssi=-16 ch=1 rate=12 a1=ac:eb:e6:0c:8e:41 a2=e8:3d:c1:e2:b0:40
+[09:07:53] I (355493) wifi:station: e8:3d:c1:e2:b0:40 join, AID=1, b, 20
+[09:07:53] I (355503) wifi softAP: station e8:3d:c1:e2:b0:40 join, AID=1
+[09:07:54] I (355853) SNIFF: from-dut S3 fc=0801 len=372 rssi=-16 ch=1 rate=12 a1=ac:eb:e6:0c:8e:41 a2=e8:3d:c1:e2:b0:40
+[09:07:54] I (356263) SNIFF: from-dut S3 fc=0801 len=372 rssi=-16 ch=1 rate=12 a1=ac:eb:e6:0c:8e:41 a2=e8:3d:c1:e2:b0:40
+[09:07:54] I (356263) esp_netif_lwip: DHCP server assigned IP to a client, IP is: 192.168.4.2
+[09:07:54] I (356483) SNIFF: from-dut S3 fc=0801 len=64 rssi=-16 ch=1 rate=12 a1=ac:eb:e6:0c:8e:41 a2=e8:3d:c1:e2:b0:40
+[09:07:55] I (356553) SNIFF: from-dut S3 fc=0801 len=64 rssi=-16 ch=1 rate=12 a1=ac:eb:e6:0c:8e:41 a2=e8:3d:c1:e2:b0:40
+[09:07:55] I (356713) SNIFF: from-dut S3 fc=0801 len=64 rssi=-16 ch=1 rate=12 a1=ac:eb:e6:0c:8e:41 a2=e8:3d:c1:e2:b0:40
+[09:07:55] I (357143) SNIFF: from-dut S3 fc=0801 len=64 rssi=-16 ch=1 rate=12 a1=ac:eb:e6:0c:8e:41 a2=e8:3d:c1:e2:b0:40
+[09:07:55] I (357533) SNIFF: from-dut S3 fc=0801 len=64 rssi=-16 ch=1 rate=12 a1=ac:eb:e6:0c:8e:41 a2=e8:3d:c1:e2:b0:40
+C6 SNIFF lines from S3: 18   from C3: 0
+[09:08:49] I (410623) SNIFF: dut-beacons-so-far=3809
+## run j: S3 serial (/dev/cu.usbserial-0001), lines matching: main: STA MAC|HT rate|transitioning to auth|received auth success|auth frame
+I (339) main: STA MAC e8:3d:c1:e2:b0:40 AP MAC e8:3d:c1:e2:b0:41
+transitioning to authenticating
+auth frame
+received auth success, transition to associate
+## run j: C3 serial (/dev/cu.usbmodem1101), lines matching: main: STA MAC|HT rate|transitioning to auth|received auth success|auth frame
+I (298) main: STA MAC 14:63:93:c8:90:00 AP MAC 14:63:93:c8:90:01
+transitioning to authenticating
