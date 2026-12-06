@@ -358,17 +358,23 @@ fn transition_to_scanning(state: &mut GlobalState) {
     });
 }
 
-fn transition_to_authenticating(state: &mut GlobalState, bssid: MACAddress, _channel: u8) {
+fn transition_to_authenticating(state: &mut GlobalState, bssid: MACAddress, channel: u8) {
     println!("transitioning to authenticating");
     unsafe {
         sys::rs_filters_set_client_with_bssid(INTERFACE_STA, state.iface_1_mac.as_ptr(), bssid.as_ptr());
     }
-    // TODO change to correct channel
+    // the AP may have been heard on an adjacent channel while hopping; move to its own
+    // (hardware change_channel_to only accepts 1..=12)
+    if channel != state.current_channel && (1..=12).contains(&channel) {
+        println!("switching to AP channel {}", channel);
+        state.current_channel = channel;
+        unsafe { sys::rs_change_channel(channel) };
+    }
     state.bssid = bssid;
     state.sta_state = StaMachineState::Authenticate(AuthenticateS { last_sent: None });
 }
 
-fn handle_beacon(state: &mut GlobalState, beacon_frame: BeaconFrame, channel: u8) {
+fn handle_beacon(state: &mut GlobalState, beacon_frame: BeaconFrame) {
     let Some(ssid) = beacon_frame.ssid() else {
         println!("no ssid");
         return; // no SSID in beacon frame
@@ -389,7 +395,13 @@ fn handle_beacon(state: &mut GlobalState, beacon_frame: BeaconFrame, channel: u8
             // SSID matches and no security
             if let StaMachineState::Scanning(_) = state.sta_state {
                 println!("ssid matches, changing to authenticating");
-                transition_to_authenticating(state, beacon_frame.header.bssid, channel);
+                // wrapper.channel() (rx_ctrl) reads 0 on S3/C3, so use the beacon's DS Parameter Set
+                let ap_channel = beacon_frame
+                    .elements
+                    .get_first_element::<DSSSParameterSetElement>()
+                    .map(|e| e.current_channel)
+                    .unwrap_or(state.current_channel);
+                transition_to_authenticating(state, beacon_frame.header.bssid, ap_channel);
             }
         }
     }
@@ -949,7 +961,7 @@ fn handle_sta_hardware_rx(state: &mut GlobalState, wrapper: &mut HardwareRxDataW
         payload,
         beacon_frame = BeaconFrame => {
             println!("beacon frame");
-            handle_beacon(state, beacon_frame, channel)
+            handle_beacon(state, beacon_frame)
         }
         auth_frame = AuthenticationFrame => {
             println!("auth frame");
