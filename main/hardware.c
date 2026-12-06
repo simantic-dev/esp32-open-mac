@@ -22,8 +22,9 @@
 #define RX_BUFFER_AMOUNT 10
 
 static const char* TAG = "hardware.c";
-uint8_t iface_1_mac_addr[6] = {0x00, 0x23, 0x45, 0x67, 0x89, 0xab};
-uint8_t iface_2_mac_addr[6] = {0x00, 0x20, 0x91, 0x00, 0x00, 0x00};
+// filled from the chip's eFuse in app_main (esp_read_mac), so two boards do not collide
+uint8_t iface_1_mac_addr[6];
+uint8_t iface_2_mac_addr[6];
 uint8_t broadcast[6] = {0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
 
 inline void write_register(uint32_t address, uint32_t value) {

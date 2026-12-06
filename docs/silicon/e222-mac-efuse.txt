@@ -1,0 +1,57 @@
+E222: per-chip MAC from eFuse (esp_read_mac) instead of hard-coded STA/AP MACs
+date: 2026-12-06
+issue: simantic-dev/esp-open-radio#148
+boards: ESP32-S3 + ESP32-C3 running open-mac AT THE SAME TIME, C6 as AP
+  ESP32-S3 rev v0.2 /dev/cu.usbserial-0001 (STA eFuse MAC e8:3d:c1:e2:b0:40); ESP32-C3 rev v0.4 /dev/cu.usbmodem1101 (STA eFuse MAC 14:63:93:c8:90:00)
+  peer: ESP32-C6 (ac:eb:e6:0c:8e:41 AP), stock ESP-IDF v5.4.4 softAP, OPEN, SSID meshtest, channel 1, plus a promiscuous callback that logs "SNIFF from-dut" for every non-beacon frame whose addr2 is 5 bytes e8:3d:c1:e2:b0 (S3) or 14:63:93:c8:90 (C3) and counts DUT beacons (local addition, NOT part of the stock example; the only on-air evidence, no external sniffer)
+commit: abc6c88870b586171a3ec5f1015d16a78d1130cc (+ the working-tree change of this commit)
+toolchain: ESP-IDF v5.0.1, tools/env.sh (PR #3), -DCOMPONENTS=main
+build: . tools/env.sh esp32s3|esp32c3 && idf.py -DCOMPONENTS=main build   (C3: BINDGEN_EXTRA_CLANG_ARGS=-isystem <riscv32-esp-elf 11.2.0 include>; S3: IDF's xtensa-esp32s3-elf 11.2.0 gcc first in PATH, BINDGEN_EXTRA_CLANG_ARGS_xtensa_esp32s3_none_elf=-isystem <its newlib include>)
+flash: python -m esptool --chip <esp32s3|esp32c3> -p <port> -b 460800 --before default_reset --after <no_reset|hard_reset> write_flash --flash_mode dio --flash_size 2MB --flash_freq 80m 0x0 build/bootloader/bootloader.bin 0x8000 build/partition_table/partition-table.bin 0x10000 build/esp32-open-mac.bin
+capture: 115200 8N1, RTS pulse reset of both DUTs at the same time (DTR/RTS deasserted otherwise); C6 logged continuously on its own port, wall clock prefixes are the host's
+RESULT: each board logs its own eFuse MACs, so they no longer collide; the S3 associates (C6 'join, AID=1' + DHCP lease) in both runs while the C3 runs at the same time. The C3 still puts nothing on air (separate bug, esp-open-radio#146): C6 SNIFF count from C3 is 0 in both runs.
+## run b: C6 AP log (stock IDF 5.4.4 softAP + promiscuous SNIFF, wall clock from 08:40:00), join/DHCP/DUT frames
+[08:40:11] I (20473) SNIFF: from-dut S3 fc=0801 len=64 rssi=-16 ch=1 rate=12 a1=ac:eb:e6:0c:8e:41 a2=e8:3d:c1:e2:b0:40
+[08:40:11] I (20583) SNIFF: from-dut S3 fc=b000 len=34 rssi=-13 ch=1 rate=0 a1=ac:eb:e6:0c:8e:41 a2=e8:3d:c1:e2:b0:40
+[08:40:11] I (20743) SNIFF: from-dut S3 fc=0000 len=46 rssi=-16 ch=1 rate=12 a1=ac:eb:e6:0c:8e:41 a2=e8:3d:c1:e2:b0:40
+[08:40:11] I (20763) wifi:station: e8:3d:c1:e2:b0:40 join, AID=1, b, 20
+[08:40:11] I (20763) wifi softAP: station e8:3d:c1:e2:b0:40 join, AID=1
+[08:40:11] I (21123) SNIFF: from-dut S3 fc=0801 len=372 rssi=-16 ch=1 rate=12 a1=ac:eb:e6:0c:8e:41 a2=e8:3d:c1:e2:b0:40
+[08:40:12] I (21623) SNIFF: from-dut S3 fc=0801 len=372 rssi=-16 ch=1 rate=12 a1=ac:eb:e6:0c:8e:41 a2=e8:3d:c1:e2:b0:40
+[08:40:12] I (22043) SNIFF: from-dut S3 fc=0801 len=372 rssi=-16 ch=1 rate=12 a1=ac:eb:e6:0c:8e:41 a2=e8:3d:c1:e2:b0:40
+[08:40:12] I (22043) esp_netif_lwip: DHCP server assigned IP to a client, IP is: 192.168.4.2
+[08:40:12] I (22343) SNIFF: from-dut S3 fc=0801 len=64 rssi=-16 ch=1 rate=12 a1=ac:eb:e6:0c:8e:41 a2=e8:3d:c1:e2:b0:40
+[08:40:13] I (22503) SNIFF: from-dut S3 fc=0801 len=64 rssi=-16 ch=1 rate=12 a1=ac:eb:e6:0c:8e:41 a2=e8:3d:c1:e2:b0:40
+[08:40:13] I (22993) SNIFF: from-dut S3 fc=0801 len=64 rssi=-16 ch=1 rate=12 a1=ac:eb:e6:0c:8e:41 a2=e8:3d:c1:e2:b0:40
+C6 SNIFF lines from S3: 30   from C3: 0
+[08:41:41] I (110623) SNIFF: dut-beacons-so-far=1045
+## run b: S3 serial (/dev/cu.usbserial-0001), lines matching: main: STA MAC|transitioning to auth|changing channel to 2
+I (339) main: STA MAC e8:3d:c1:e2:b0:40 AP MAC e8:3d:c1:e2:b0:41
+E (1939) hardware.c: changing channel to 2
+## run b: C3 serial (/dev/cu.usbmodem1101), lines matching: main: STA MAC|transitioning to auth|changing channel to 2
+I (298) main: STA MAC 14:63:93:c8:90:00 AP MAC 14:63:93:c8:90:01
+E (1878) hardware.c: changing channel to 2
+transitioning to authenticating
+## run c: C6 AP log (stock IDF 5.4.4 softAP + promiscuous SNIFF, wall clock from 08:42:16), join/DHCP/DUT frames
+[08:42:19] I (148963) SNIFF: from-dut S3 fc=b000 len=34 rssi=-13 ch=1 rate=0 a1=ac:eb:e6:0c:8e:41 a2=e8:3d:c1:e2:b0:40
+[08:42:19] I (149113) SNIFF: from-dut S3 fc=0000 len=46 rssi=-16 ch=1 rate=12 a1=ac:eb:e6:0c:8e:41 a2=e8:3d:c1:e2:b0:40
+[08:42:19] I (149133) wifi:station: e8:3d:c1:e2:b0:40 join, AID=1, b, 20
+[08:42:19] I (149133) wifi softAP: station e8:3d:c1:e2:b0:40 join, AID=1
+[08:42:19] I (149493) SNIFF: from-dut S3 fc=0801 len=372 rssi=-16 ch=1 rate=12 a1=ac:eb:e6:0c:8e:41 a2=e8:3d:c1:e2:b0:40
+[08:42:20] I (149973) SNIFF: from-dut S3 fc=0801 len=372 rssi=-16 ch=1 rate=12 a1=ac:eb:e6:0c:8e:41 a2=e8:3d:c1:e2:b0:40
+[08:42:20] I (149973) esp_netif_lwip: DHCP server assigned IP to a client, IP is: 192.168.4.2
+[08:42:20] I (150163) SNIFF: from-dut S3 fc=0801 len=64 rssi=-16 ch=1 rate=12 a1=ac:eb:e6:0c:8e:41 a2=e8:3d:c1:e2:b0:40
+[08:42:20] I (150333) SNIFF: from-dut S3 fc=0801 len=64 rssi=-15 ch=1 rate=12 a1=ac:eb:e6:0c:8e:41 a2=e8:3d:c1:e2:b0:40
+[08:42:21] I (150803) SNIFF: from-dut S3 fc=0801 len=64 rssi=-16 ch=1 rate=12 a1=ac:eb:e6:0c:8e:41 a2=e8:3d:c1:e2:b0:40
+[08:42:21] I (151043) SNIFF: from-dut S3 fc=0801 len=64 rssi=-16 ch=1 rate=12 a1=ac:eb:e6:0c:8e:41 a2=e8:3d:c1:e2:b0:40
+[08:42:22] I (152083) SNIFF: from-dut S3 fc=0801 len=64 rssi=-16 ch=1 rate=12 a1=ac:eb:e6:0c:8e:41 a2=e8:3d:c1:e2:b0:40
+C6 SNIFF lines from S3: 17   from C3: 0
+[08:43:36] I (225623) SNIFF: dut-beacons-so-far=2152
+## run c: S3 serial (/dev/cu.usbserial-0001), lines matching: main: STA MAC|transitioning to auth|changing channel to 2
+I (339) main: STA MAC e8:3d:c1:e2:b0:40 AP MAC e8:3d:c1:e2:b0:41
+E (1939) hardware.c: changing channel to 2
+transitioning to authenticating
+## run c: C3 serial (/dev/cu.usbmodem1101), lines matching: main: STA MAC|transitioning to auth|changing channel to 2
+I (298) main: STA MAC 14:63:93:c8:90:00 AP MAC 14:63:93:c8:90:01
+E (1908) hardware.c: changing channel to 2
+transitioning to authenticating

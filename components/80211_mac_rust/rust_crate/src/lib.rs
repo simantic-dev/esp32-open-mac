@@ -1024,6 +1024,11 @@ fn handle_ap_hardware_rx(state: &mut GlobalState, wrapper: &mut HardwareRxDataWr
     }
 }
 
+extern "C" {
+    static iface_1_mac_addr: [u8; 6];
+    static iface_2_mac_addr: [u8; 6];
+}
+
 #[no_mangle]
 pub extern "C" fn rust_mac_task() -> *const c_void {
     let mut state: GlobalState = GlobalState {
@@ -1035,8 +1040,9 @@ pub extern "C" fn rust_mac_task() -> *const c_void {
             clients: Default::default(),
             last_beacon_timestamp: None
         },
-        iface_1_mac: MACAddress([0x00, 0x23, 0x45, 0x67, 0x89, 0xab]), // TODO don't hardcode this
-        iface_2_mac: MACAddress([0x00, 0x20, 0x91, 0x00, 0x00, 0x00]), // TODO don't hardcode this
+        // set from eFuse in app_main before this task starts
+        iface_1_mac: MACAddress(unsafe { iface_1_mac_addr }),
+        iface_2_mac: MACAddress(unsafe { iface_2_mac_addr }),
         current_channel: 1,
         seq_control_trackers: [SequenceControlTracker::default()]
     };

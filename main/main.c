@@ -7,6 +7,7 @@
 #include "esp_log.h"
 #include "esp_phy_init.h" // for get_phy_version_str
 #include "esp_netif.h"
+#include "esp_mac.h"
 
 #include "hardware.h"
 #include "mac.h"
@@ -30,6 +31,10 @@ void app_main(void) {
 		abort();
 	}
 #endif
+
+	ESP_ERROR_CHECK(esp_read_mac(iface_1_mac_addr, ESP_MAC_WIFI_STA));
+	ESP_ERROR_CHECK(esp_read_mac(iface_2_mac_addr, ESP_MAC_WIFI_SOFTAP));
+	ESP_LOGI(TAG, "STA MAC " MACSTR " AP MAC " MACSTR, MAC2STR(iface_1_mac_addr), MAC2STR(iface_2_mac_addr));
 
 	esp_netif_init();
 	// Low priority numbers denote low priority tasks.
